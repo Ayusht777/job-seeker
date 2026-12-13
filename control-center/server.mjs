@@ -12,7 +12,8 @@ import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
-import { getFirecrawlStatus, saveFirecrawlEnv, testFirecrawlConnection } from "../lib/firecrawl.mjs";
+import { ENV_PATH, getFirecrawlStatus, loadEnvFile, saveFirecrawlEnv, testFirecrawlConnection, writeEnvFile } from "../lib/firecrawl.mjs";
+import { atomicWrite, cleanText, execCmd, onPath, readOptional } from "../lib/utils.mjs";
 import {
   BASE_RESUME_DIR,
   APPS_DIR,
@@ -30,6 +31,12 @@ import {
   getSetting,
   setSetting,
   getAllSettings,
+  normUrl,
+  parseCsv,
+  extractUrls,
+  mdTableRows,
+  splitMdRow,
+  TRACKER_ALIASES,
 } from "../lib/tracking-db.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -42,20 +49,6 @@ const opsSections = await import(pathToFileURL(path.join(REPOS.ops.dir, "lib/pip
   sectionKind: (l) => (/^##\s+pending\s*$/i.test(l) ? "pending" : /^##\s+processed\s*$/i.test(l) ? "processed" : null),
   processedHeadingFor: () => "## Processed",
 }));
-const TRACKER_ALIASES = (() => {
-  const fallback = {
-    "#": "num", num: "num", date: "date", fecha: "date", company: "company", empresa: "company",
-    role: "role", puesto: "role", location: "location", score: "score", status: "status", estado: "status",
-    pdf: "pdf", report: "report", "apply link": "applylink", apply: "applylink", notes: "notes", notas: "notes",
-    url: "url", enlace: "url",
-  };
-  try {
-    const raw = JSON.parse(fs.readFileSync(path.join(REPOS.ops.dir, "tracker-aliases.json"), "utf8"));
-    return { ...fallback, ...raw };
-  } catch {
-    return fallback;
-  }
-})();
 const PORT = Number(process.env.CC_PORT || 4600);
 const HOST = "127.0.0.1";
 // Kept across restarts (owner-only file) so open tabs keep working when the server is restarted.
@@ -145,35 +138,6 @@ const CLAUDE_MODELS = [
 let connectedModelsCache = null;
 let connectedModelsPending = null;
 
-function onPath(cmd) {
-  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
-  const exts = process.platform === "win32"
-    ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
-    : [""];
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      const candidate = path.join(dir, ext && !cmd.toLowerCase().endsWith(ext.toLowerCase()) ? `${cmd}${ext}` : cmd);
-      try {
-        fs.accessSync(candidate, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
-        return candidate;
-      } catch {}
-    }
-  }
-  return null;
-}
-
-function execCmd(cmd, args, timeout = 10000) {
-  return new Promise((resolve) => {
-    execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
-      resolve({
-        ok: !err,
-        stdout: String(stdout || ""),
-        stderr: String(stderr || (err ? err.message : "")),
-      });
-    });
-  });
-}
-
 function parseMcpList(raw) {
   const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
   const servers = [];
@@ -251,7 +215,7 @@ async function getToolsConfig() {
     plugins,
     skills: listSkills(),
     config: {
-      agentProvider: process.env.AGENT_PROVIDER || AGENT_PROVIDER,
+      agentProvider: getAgentProvider(),
       browserEngine: process.env.AGENT_BROWSER_ENGINE || "chrome",
       lightpandaTelemetry: process.env.LIGHTPANDA_DISABLE_TELEMETRY !== "false",
       usajobsEmail: process.env.USAJOBS_API_KEY ? (process.env.USAJOBS_EMAIL || "") : (process.env.USAJOBS_EMAIL || ""),
@@ -263,33 +227,28 @@ async function getToolsConfig() {
   };
 }
 
+// Persist env changes for the running server: file first (0o600), then process.env.
 function updateRootEnv(updates) {
-  const entries = Object.entries(updates || {}).filter(([, v]) => v !== undefined);
-  if (!entries.length) return;
-  const envPath = path.join(ROOT, ".env");
-  const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
-  const lines = existing ? existing.split(/\r?\n/) : [];
-  const seen = new Set();
-  const nextLines = lines.map((line) => {
-    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
-    if (!m || !Object.prototype.hasOwnProperty.call(updates, m[1])) return line;
-    seen.add(m[1]);
-    return `${m[1]}=${updates[m[1]]}`;
-  });
-  for (const [k, v] of entries) {
-    if (!seen.has(k)) nextLines.push(`${k}=${v}`);
-    process.env[k] = String(v);
+  const clean = {};
+  for (const [key, value] of Object.entries(updates || {})) {
+    if (value === undefined) continue;
+    if (value === "" || value === null) {
+      clean[key] = null;
+      delete process.env[key];
+    } else {
+      clean[key] = String(value);
+      process.env[key] = String(value);
+    }
   }
-  const content = nextLines.filter((l, i, arr) => i < arr.length - 1 || l !== "").join("\n") + "\n";
-  fs.writeFileSync(envPath, content, "utf8");
-  fs.chmodSync(envPath, 0o600);
+  if (Object.keys(clean).length) writeEnvFile(ENV_PATH, clean);
 }
 
-const AGENT_PROVIDER = (() => {
+// AGENT_PROVIDER is read on every call so switching it in Providers takes effect immediately.
+function getAgentProvider() {
   const raw = (process.env.AGENT_PROVIDER || "").trim().toLowerCase();
   if (raw === "agy" || raw === "claude" || raw === "opencode") return raw;
   return onPath("agy") && !onPath("claude") ? "agy" : onPath("opencode") && !onPath("claude") ? "opencode" : "claude";
-})();
+}
 
 function parseAgyModelsOutput(raw) {
   const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
@@ -305,7 +264,7 @@ function parseAgyModelsOutput(raw) {
 
 function discoverConnectedModels(force = false) {
   if (connectedModelsCache?.length && !force) return Promise.resolve(connectedModelsCache);
-  if (AGENT_PROVIDER === "opencode" && onPath("opencode")) {
+  if (getAgentProvider() === "opencode" && onPath("opencode")) {
     if (connectedModelsPending && !force) return connectedModelsPending;
     connectedModelsPending = new Promise((resolve) => {
       execFile("opencode", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
@@ -317,7 +276,7 @@ function discoverConnectedModels(force = false) {
     });
     return connectedModelsPending;
   }
-  if (AGENT_PROVIDER !== "agy" || !onPath("agy")) {
+  if (getAgentProvider() !== "agy" || !onPath("agy")) {
     connectedModelsCache = CLAUDE_MODELS;
     return Promise.resolve(connectedModelsCache);
   }
@@ -335,7 +294,7 @@ function discoverConnectedModels(force = false) {
 
 function currentModelsSync() {
   if (Array.isArray(connectedModelsCache)) return connectedModelsCache;
-  return AGENT_PROVIDER === "agy" ? [] : CLAUDE_MODELS;
+  return getAgentProvider() === "agy" ? [] : CLAUDE_MODELS;
 }
 
 function modelPrefsList() {
@@ -385,11 +344,23 @@ function publicJob(j) {
   return rest;
 }
 
+function logStreamFor(job) {
+  if (!job.logStream) job.logStream = fs.createWriteStream(path.join(LOG_DIR, `${job.id}.log`), { flags: "a" });
+  return job.logStream;
+}
+
+function closeJobLog(job) {
+  const stream = job.logStream;
+  if (!stream) return;
+  job.logStream = null;
+  try { stream.end(); } catch {}
+}
+
 function emit(job, line, kind = "out") {
   const ev = { t: Date.now(), kind, line };
   job.tail.push(ev);
   if (job.tail.length > 3000) job.tail.shift();
-  job.logStream.write(`[${kind}] ${String(line).replace(/\n/g, "\n    ")}\n`);
+  logStreamFor(job).write(`[${kind}] ${String(line).replace(/\n/g, "\n    ")}\n`);
   for (const res of listeners.get(job.id) || []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
 }
 function notify(job, event) {
@@ -403,7 +374,7 @@ function saveHistory(job) {
 function renderAgentEvent(job, obj) {
   const sid = obj.conversation_id || obj.session_id || obj.sessionID;
   if (sid) job.sessionId = sid;
-  if (AGENT_PROVIDER === "opencode") {
+  if (getAgentProvider() === "opencode") {
     if (obj.type === "error") {
       job.agentFailed = true;
       emit(job, obj.error?.message || obj.message || "OpenCode error", "err");
@@ -494,9 +465,9 @@ function pickModel(action, pref) {
   if (pref && pref !== "smart") {
     const exact = models.find((m) => m.id === pref);
     if (exact) return exact.id;
-    if (AGENT_PROVIDER !== "agy" && ["opus", "sonnet", "haiku"].includes(pref)) return pref;
+    if (getAgentProvider() !== "agy" && ["opus", "sonnet", "haiku"].includes(pref)) return pref;
   }
-  if (AGENT_PROVIDER === "agy") {
+  if (getAgentProvider() === "agy") {
     if (models.length) {
       const wantFast = pref === "sonnet" || (!pref || pref === "smart") && (action.model === "sonnet" || action.model === "haiku");
       if (wantFast) {
@@ -625,7 +596,7 @@ function agentNote(action, context = {}) {
 
 function agentArgv(action, mode, resumeId, model, context = {}, promptText = "") {
   const note = agentNote(action, context);
-  if (AGENT_PROVIDER === "opencode") {
+  if (getAgentProvider() === "opencode") {
     const argv = ["opencode", "run", "--format", "json"];
     if (mode === "auto") argv.push("--auto");
     if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
@@ -633,7 +604,7 @@ function agentArgv(action, mode, resumeId, model, context = {}, promptText = "")
     argv.push(promptText ? `${promptText}\n\n${note}` : note);
     return argv;
   }
-  if (AGENT_PROVIDER === "agy") {
+  if (getAgentProvider() === "agy") {
     const agyMode = mode === "acceptEdits" ? "accept-edits" : mode === "plan" ? "plan" : "auto";
     const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
     if (action.addDir) argv.push("--add-dir", action.addDir);
@@ -661,14 +632,14 @@ function runProcess(job, argv, firstMessage) {
   const repo = REPOS[job.repo] || { name: "workspace", dir: ROOT };
   const bin = argv[0];
   if (job.kind === "claude" && !onPath(bin)) {
-    emit(job, `${bin} is not installed or not on PATH (AGENT_PROVIDER=${AGENT_PROVIDER})`, "err");
+    emit(job, `${bin} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
     job.status = "failed";
     job.endedAt = Date.now();
     saveHistory(job);
     notify(job, "end");
     return;
   }
-  const usesStdin = job.kind === "claude" && AGENT_PROVIDER !== "opencode";
+  const usesStdin = job.kind === "claude" && getAgentProvider() !== "opencode";
   const proc = spawn(bin, argv.slice(1), {
     cwd: repo.dir, detached: true, stdio: [usesStdin ? "pipe" : "ignore", "pipe", "pipe"],
     env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
@@ -703,6 +674,7 @@ function runProcess(job, argv, firstMessage) {
     job.proc = null;
     saveHistory(job);
     notify(job, "end");
+    closeJobLog(job);
   });
   proc.on("close", (code, signal) => {
     if (job.proc !== proc) return; // superseded by a newer process for the same conversation
@@ -719,6 +691,7 @@ function runProcess(job, argv, firstMessage) {
     emit(job, `exit ${code ?? signal} · ${job.status}`, "sys");
     saveHistory(job);
     notify(job, "end");
+    closeJobLog(job);
   });
 }
 
@@ -729,10 +702,10 @@ function startJob(action, { input, permissionMode, modelPref }) {
   const trackedApp = ensureTrackedJobForAction(action, input);
   const noteCtx = { appFolder: trackedApp?.folder_path || null };
   const rawPrompt = action.kind === "claude" ? (input ? `${action.prompt} ${input}` : action.prompt) : null;
-  const prompt = rawPrompt && AGENT_PROVIDER === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
+  const prompt = rawPrompt && getAgentProvider() === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
-  const model = AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
+  const model = getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
   const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, rawPrompt);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
@@ -760,16 +733,16 @@ function runCvBuild(job, model) {
   emit(job, "Gathering your profile, the CV template and ai-job-search's CV rules…", "sys");
   const inp = gatherInputs(aio);
   if (!inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
-  const argv = AGENT_PROVIDER === "agy"
+  const argv = getAgentProvider() === "agy"
     ? ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands"]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", CV_SYSTEM];
-  if (model && !(AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
+  if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
   if (!onPath(argv[0])) {
-    emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${AGENT_PROVIDER})`, "err");
+    emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
     job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return;
   }
-  job.argv = AGENT_PROVIDER === "agy" ? argv : argv.slice(0, -2).concat(["--system-prompt", "(CV writer)"]);
+  job.argv = getAgentProvider() === "agy" ? argv : argv.slice(0, -2).concat(["--system-prompt", "(CV writer)"]);
   const proc = spawn(argv[0], argv.slice(1), { cwd: CV_DIR, detached: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" } });
   proc.stdin.on("error", () => {});
   proc.on("error", (e) => {
@@ -782,8 +755,8 @@ function runCvBuild(job, model) {
     proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: t } }) + "\n");
   };
   let replies = 0, fixes = 0, text = "";
-  emit(job, `Agent (${AGENT_PROVIDER}) is writing your CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
-  send(AGENT_PROVIDER === "agy" ? `${CV_SYSTEM}\n\n${cvFirstMessage(inp)}` : cvFirstMessage(inp));
+  emit(job, `Agent (${getAgentProvider()}) is writing your CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
+  send(getAgentProvider() === "agy" ? `${CV_SYSTEM}\n\n${cvFirstMessage(inp)}` : cvFirstMessage(inp));
   const finish = (ok, msg) => {
     job.buildOk = ok;
     if (msg) emit(job, msg, ok ? "sys" : "err");
@@ -842,6 +815,7 @@ function runCvBuild(job, model) {
     job.status = job.status === "stopping" ? "stopped" : job.buildOk ? "ok" : "failed";
     emit(job, `exit ${code} · ${job.status}`, "sys");
     saveHistory(job); notify(job, "end");
+    closeJobLog(job);
   });
 }
 
@@ -855,7 +829,7 @@ function reviveJob(id) {
     const m = raw.match(/^\[(\w+)\] ([\s\S]*)$/);
     if (m) tail.push({ t: 0, kind: m[1], line: m[2].replace(/\n    /g, "\n").replace(/\n$/, "") });
   }
-  const job = { ...h, tail, logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }) };
+  const job = { ...h, tail, logStream: null };
   jobs.set(id, job);
   return job;
 }
@@ -873,10 +847,10 @@ function replyToJob(job, text) {
   const action = ACTIONS.find((a) => a.id === job.actionId) || {};
   job.costBase = job.costUsd || 0;
   emit(job, text, "you");
-  const resumeModel = job.model && job.model !== "default" && !(AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(job.model)) ? job.model : null;
+  const resumeModel = job.model && job.model !== "default" && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(job.model)) ? job.model : null;
   if (!resumeModel && job.model && job.model !== "default") job.model = "default";
   const noteCtx = { appFolder: job.trackingFolder || null };
-  const resumedPrompt = AGENT_PROVIDER === "agy" ? `${text}\n\n${agentNote(action, noteCtx)}` : text;
+  const resumedPrompt = getAgentProvider() === "agy" ? `${text}\n\n${agentNote(action, noteCtx)}` : text;
   runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx, text), resumedPrompt);
   notify(job, "state");
 }
@@ -899,7 +873,7 @@ function stopPid(pid) {
 
 // ---------- State readers ----------
 const exists = (p) => fs.existsSync(p);
-const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
+const read = readOptional;
 const mtime = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return null; } };
 const countFiles = (dir, re) => { try { return fs.readdirSync(dir).filter((f) => re.test(f)).length; } catch { return 0; } };
 const countBy = (arr) => arr.reduce((m, k) => ((m[k || "unknown"] = (m[k || "unknown"] || 0) + 1), m), {});
@@ -920,66 +894,6 @@ function lineCount(p) {
     for (let i = 0; i < b.length; i++) if (b[i] === 10) n++;
     return Math.max(0, n - 1);
   } catch { return 0; }
-}
-
-function splitMdRow(line) {
-  const cells = [];
-  let cur = "", escaped = false;
-  const trimmed = line.replace(/\r$/, "").trim().replace(/^\|/, "").replace(/\|$/, "");
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (escaped) { cur += ch === "|" ? "|" : "\\" + ch; escaped = false; continue; }
-    if (ch === "\\") { escaped = true; continue; }
-    if (ch === "|") { cells.push(cur.trim()); cur = ""; continue; }
-    cur += ch;
-  }
-  cells.push(cur.trim());
-  return cells;
-}
-
-function mdTableRows(txt) {
-  if (!txt) return [];
-  const lines = txt.replace(/\r\n/g, "\n").split("\n");
-  const tables = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].trim().startsWith("|")) continue;
-    const block = [];
-    while (i < lines.length && lines[i].trim().startsWith("|")) { block.push(lines[i].trim()); i++; }
-    if (block.length >= 3 && /^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(block[1])) {
-      const rawHead = splitMdRow(block[0]).map((s) => s.toLowerCase());
-      const canonHead = rawHead.map((k) => TRACKER_ALIASES[k] || k);
-      tables.push({ rawHead, canonHead, body: block.slice(2) });
-    }
-  }
-  if (!tables.length) return [];
-  const picked = tables.find((t) => t.canonHead.includes("company") && (t.canonHead.includes("role") || t.canonHead.includes("status"))) || tables[0];
-  return picked.body.map((l) => {
-    const vals = splitMdRow(l);
-    const row = {};
-    picked.canonHead.forEach((canon, idx) => {
-      const v = vals[idx] || "";
-      row[canon] = v;
-      const raw = picked.rawHead[idx];
-      if (raw && !(raw in row)) row[raw] = v;
-    });
-    return row;
-  });
-}
-
-function parseCsv(txt) {
-  const rows = []; let row = [], cell = "", q = false;
-  for (let i = 0; i < txt.length; i++) {
-    const c = txt[i];
-    if (q) { if (c === '"' && txt[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c; }
-    else if (c === '"') q = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
-    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
-    else if (c !== "\r") cell += c;
-  }
-  if (cell || row.length) { row.push(cell); rows.push(row); }
-  const [head = [], ...body] = rows;
-  const h = head.map((s) => s.replace(/^﻿/, "").trim().toLowerCase());
-  return body.filter((r) => r.some((v) => v.trim())).map((r) => Object.fromEntries(h.map((k, i) => [k, r[i] || ""])));
 }
 
 // Where a job is, relative to the candidate (India-based): India first, then global remote, then abroad.
@@ -1066,7 +980,7 @@ function opsState() {
   const runs = tsv(path.join(d, "data/scan-runs.tsv"));
   const live = tsv(path.join(d, "data/liveness-checks.tsv"));
   const health = tsv(path.join(d, "data/portal-health.tsv"));
-  const apps = mdTableRows(read(path.join(d, "data/applications.md")));
+  const apps = mdTableRows(read(path.join(d, "data/applications.md")), TRACKER_ALIASES);
   return {
     name: REPOS.ops.name, dir: d,
     setup: { cv: exists(path.join(d, "cv.md")), profile: exists(path.join(d, "config/profile.yml")) },
@@ -1099,63 +1013,10 @@ function opsState() {
 // digits, combining marks and "+"/"#" ("C++" ≠ "C").
 const norm = (t) => (String(t ?? "").normalize("NFC").toLowerCase().match(/[\p{L}\p{N}\p{M}+#]/gu) || []).join("");
 const APPLIED_RE = /applied|assessment|interview|offer|reject|respond|hired|accept|withdraw|discard|closed|skip|aplicad[oa]|enviada|respondido|entrevista|oferta|rechazad[oa]|descartad[oa]|contratad[oa]/i;
-// Same posting regardless of tracking parameters, "www." or a trailing slash; keep job-identifying query params and hash routes.
-const TRACKING_PARAM_RE = /^(?:utm_.*|ref|src|source|fbclid|gclid|mc_.*|gh_src|lever-origin|trk|trackingid|igshid|_hsenc|_hsmi|msclkid|gbraid|wbraid|yclid|ttclid|twclid|li_fat_id|mkt_tok|_ga|_gl)$/i;
-const HASH_ROUTE_RE = /^#!?(?:\/|detail\/)/i;
-function normUrl(u) {
-  const raw = String(u || "").trim();
-  if (!raw) return "";
-  let parsed;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    try {
-      if (/^[a-z0-9.-]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(raw)) parsed = new URL(`https://${raw}`);
-    } catch {}
-  }
-  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
-    return raw.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^www\./, "") + (parsed.port ? `:${parsed.port}` : "");
-  const pathname = parsed.pathname.toLowerCase().replace(/\/+$/, "");
-  const kept = [];
-  for (const [k, v] of parsed.searchParams.entries()) {
-    if (TRACKING_PARAM_RE.test(k)) continue;
-    kept.push([k.toLowerCase(), v.toLowerCase()]);
-  }
-  kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
-  const qs = kept.length ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}` : "";
-  let hash = "";
-  if (parsed.hash && HASH_ROUTE_RE.test(parsed.hash)) {
-    const [hPathRaw, hQueryRaw] = parsed.hash.split("?");
-    const hPath = hPathRaw.toLowerCase().replace(/\/+$/, "");
-    let hQs = "";
-    if (hQueryRaw) {
-      const hp = [];
-      for (const [k, v] of new URLSearchParams(hQueryRaw).entries()) {
-        if (TRACKING_PARAM_RE.test(k)) continue;
-        hp.push([k.toLowerCase(), v.toLowerCase()]);
-      }
-      hp.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
-      if (hp.length) hQs = `?${hp.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`;
-    }
-    hash = `${hPath}${hQs}`;
-  }
-  return `${host}${pathname}${qs}${hash}`;
-}
-function extractUrls(line) {
-  const unwrapped = String(line || "").replace(/~~/g, "");
-  const out = [];
-  for (const m of unwrapped.matchAll(/\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s|<>]+)/gi)) {
-    const raw = m[1] || m[2];
-    if (raw) out.push(raw.replace(/[,.;\]>]+$/, ""));
-  }
-  return out;
-}
 // Jobs you skipped in the dashboard. Kept here, not in the tools' own files, so a running Claude job can't clash with it.
 const SKIP_FILE = path.join(HERE, "skipped.json");
 function loadSkips() { try { const s = JSON.parse(fs.readFileSync(SKIP_FILE, "utf8")); return s && typeof s === "object" ? s : {}; } catch { return {}; } }
-function saveSkips(skips) { const tmp = SKIP_FILE + ".tmp"; fs.writeFileSync(tmp, JSON.stringify(skips, null, 2)); fs.renameSync(tmp, SKIP_FILE); }
+function saveSkips(skips) { atomicWrite(SKIP_FILE, JSON.stringify(skips, null, 2)); }
 const isSkipped = (skips, url) => { const s = url && skips[normUrl(url)]; return !!(s && !s.undone); };
 function setSkip({ url, company, role, from, undo }) {
   const k = normUrl(url);
@@ -1285,7 +1146,7 @@ function aioState() {
     for (const u of extractUrls(r.source || "")) aioTrackedUrl.set(normUrl(u), st);
   }
   const opsTrackedMap = new Map(), opsTrackedUrl = new Map();
-  for (const r of mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")))) {
+  for (const r of mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")), TRACKER_ALIASES)) {
     const st = r.status || "tracked";
     const k = `${norm(r.company)}|${norm(r.role)}`;
     if (!opsTrackedMap.has(k) || APPLIED_RE.test(st)) opsTrackedMap.set(k, st);
@@ -1361,7 +1222,7 @@ function externalProcs() {
       const cands = out.split("\n").map((l) => l.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/)).filter(Boolean)
         .map(([, pid, etime, cmd]) => ({ pid: +pid, etime, cmd }))
         .filter((p) => p.pid !== process.pid && !ours.has(p.pid))
-        .filter((p) => /^(node|bun|python3?)\s+\S+\.(mjs|js|py)\b/.test(p.cmd.replace(/^\S*\//, "")) || /^(\S*\/)?(claude|agy)(\s|$)/.test(p.cmd));
+        .filter((p) => /^(node|bun|python3?)\s+\S+\.(mjs|js|py)\b/.test(p.cmd.replace(/^\S*\//, "")) || /^(\S*\/)?(claude|agy|opencode)(\s|$)/.test(p.cmd));
       if (!cands.length) return resolve([]);
       execFile("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", cands.map((c) => c.pid).join(",")], (e2, out2) => {
         const cwd = {}; let cur;
@@ -1369,7 +1230,12 @@ function externalProcs() {
         resolve(cands.map((c) => {
           const dir = cwd[c.pid] || "";
           const repo = Object.entries(REPOS).find(([, r]) => dir === r.dir || dir.startsWith(r.dir + "/"))?.[0] || (dir === ROOT ? "root" : null);
-          return { ...c, cwd: dir, repo, isClaude: /claude(\s|$)/.test(c.cmd.split(" ")[0]) };
+          const tokens = String(c.cmd || "").split(/\s+/);
+          const names = [path.basename(tokens[0] || ""), path.basename(tokens[1] || "")];
+          const isClaude = names.includes("claude");
+          // Claude, agy and opencode are interactive agent sessions — never SIGTERM them from the dashboard.
+          const isInteractive = names.some((n) => /^(claude|agy|opencode)(\.(mjs|js))?$/.test(n));
+          return { ...c, cwd: dir, repo, isClaude, isInteractive };
         }).filter((c) => c.repo));
       });
     });
@@ -1396,10 +1262,6 @@ function json(res, code, obj) {
 // dashboard-only details live in meta["x-job-search-control"].
 
 const MONTH_NUM = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
-
-function cleanText(v) {
-  return String(v ?? "").replace(/\s+/g, " ").trim();
-}
 
 // Free-text dates ("Jan 2020 – Present", "2019 - 2021", "2024-06") -> JSON Resume
 // ISO 8601 fragments (YYYY, YYYY-MM or YYYY-MM-DD).
@@ -2191,29 +2053,58 @@ function body(req, maxBytes = 1e5) {
       reject(err);
     };
     req.on("data", (d) => {
+      if (settled) return;
       bytes += d.length;
       if (bytes > maxBytes) {
         const err = new Error(`Request body too large (max ${maxBytes} bytes)`);
         err.statusCode = 413;
-        req.destroy();
+        // Stop buffering but drain the rest of the request so the client can read the 413.
+        chunks.length = 0;
         fail(err);
+        req.resume();
         return;
       }
       chunks.push(d);
     });
     req.on("end", () => {
       if (settled) return;
-      settled = true;
+      let parsed;
       try {
         const s = chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
-        resolve(s ? JSON.parse(s) : {});
+        parsed = s ? JSON.parse(s) : {};
       } catch (e) {
         e.statusCode = 400;
         fail(e);
+        return;
       }
+      settled = true;
+      resolve(parsed);
+    });
+    req.on("aborted", () => {
+      const err = new Error("Request aborted");
+      err.statusCode = 400;
+      fail(err);
     });
     req.on("error", fail);
   });
+}
+
+// Read and parse a JSON body, turning oversize/invalid payloads into a real HTTP error
+// instead of silently falling back to an empty object.
+async function readBody(req, res, maxBytes = 1e5) {
+  try {
+    return { ok: true, body: await body(req, maxBytes) };
+  } catch (e) {
+    const status = Number(e?.statusCode) === 413 ? 413 : 400;
+    if (!res.headersSent) {
+      json(res, status, {
+        error: status === 413
+          ? `Request body too large (max ${maxBytes} bytes)`
+          : "Invalid JSON body",
+      });
+    }
+    return { ok: false, body: null };
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -2245,11 +2136,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/actions") {
       const models = await discoverConnectedModels();
-      return json(res, 200, { actions: ACTIONS, permissionModes: PERMISSION_MODES, provider: AGENT_PROVIDER, models, modelPrefs: ["smart", ...models.map((m) => m.id)] });
+      return json(res, 200, { actions: ACTIONS, permissionModes: PERMISSION_MODES, provider: getAgentProvider(), models, modelPrefs: ["smart", ...models.map((m) => m.id)] });
     }
     if (req.method === "GET" && url.pathname === "/api/models") {
       const models = await discoverConnectedModels(url.searchParams.get("refresh") === "1");
-      return json(res, 200, { provider: AGENT_PROVIDER, models });
+      return json(res, 200, { provider: getAgentProvider(), models });
     }
 
     if (req.method === "GET" && url.pathname === "/api/stream") {
@@ -2368,7 +2259,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/cover-letter") {
-      const b = await body(req, 2_000_000).catch(() => null);
+      const parsed = await readBody(req, res, 2_000_000);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
       try {
         let application = null;
@@ -2446,7 +2339,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/tracking/sync") {
-      await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
       try {
         const synced = syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
         return json(res, 200, { ok: true, synced, ...listApplications() });
@@ -2456,7 +2350,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/tracking/app") {
-      const b = await body(req).catch(() => null);
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
       if (!String(b.company || "").trim() && !String(b.role || "").trim()) {
         return json(res, 400, { error: "Company or role is required" });
@@ -2481,7 +2377,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/tracking/status") {
-      const b = await body(req).catch(() => null);
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
       try {
         const application = updateApplicationStatus(b.id, { status: b.status, notes: b.notes });
@@ -2550,7 +2448,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const file = getResumeVersionFile(url.searchParams.get("id"));
         if (!file) return json(res, 404, { error: "Resume version not found" });
-        const contentType = file.ext === ".pdf" ? "application/pdf" : "application/octet-stream";
+        const contentType = contentTypeForExt(file.ext);
         const disp = url.searchParams.get("download") ? "attachment" : "inline";
         res.writeHead(200, {
           "content-type": contentType,
@@ -2606,10 +2504,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname.startsWith("/api/profile/")) {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       try {
         const op = url.pathname.slice("/api/profile/".length);
-        const r = op === "add" ? (Array.isArray(b.facts) ? b.facts.reduce((_, f) => profile.add(f), null) : profile.add(b.fact))
+        const r = op === "add" ? (Array.isArray(b.facts) ? profile.addMany(b.facts) : profile.add(b.fact))
           : op === "update" ? profile.update(String(b.id), b.fact)
           : op === "remove" ? profile.remove(String(b.id))
           : op === "sync" ? profile.sync() : null;
@@ -2632,7 +2532,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/providers") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const list = loadProviders();
       if (b.op === "add") {
         const name = String(b.name || "").trim().slice(0, 80);
@@ -2669,7 +2571,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/firecrawl-config") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const clearing = Boolean(b.clear) || String(b.mode || "").trim().toLowerCase() === "none";
       try {
         saveFirecrawlEnv({
@@ -2707,7 +2611,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/firecrawl-test") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const r = await testFirecrawlConnection({
         mode: b.mode,
         localUrl: b.localUrl,
@@ -2722,20 +2628,24 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/tools-config") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const op = String(b.op || "").trim();
       if (op === "mcp-toggle" || op === "plugin-toggle") {
         const name = String(b.name || "").trim();
         if (!/^[a-zA-Z0-9._-]+$/.test(name)) return json(res, 400, { error: "Invalid name" });
         if (!onPath("agy")) return json(res, 400, { error: "agy CLI is not installed" });
         const sub = op === "mcp-toggle" ? "mcp" : "plugin";
-        const action = b.enabled ? "enable" : "disable";
+        const requested = b.enable ?? b.enabled;
+        const on = requested === true || requested === 1 || requested === "1" || requested === "true";
+        const action = on ? "enable" : "disable";
         const r = await execCmd("agy", [sub, action, name]);
         if (!r.ok) return json(res, 500, { error: r.stderr || r.stdout || `agy ${sub} ${action} failed` });
         try {
           const stateKey = op === "mcp-toggle" ? "mcp_states" : "plugin_states";
           const cur = getSetting(stateKey, {}) || {};
-          cur[name] = Boolean(b.enabled);
+          cur[name] = on;
           setSetting(stateKey, cur);
         } catch {}
         return json(res, 200, await getToolsConfig());
@@ -2778,13 +2688,25 @@ const server = http.createServer(async (req, res) => {
           updates.LIGHTPANDA_DISABLE_TELEMETRY = b.lightpandaTelemetry ? "true" : "false";
           nextCfg.lightpandaTelemetry = b.lightpandaTelemetry;
         }
-        if (typeof b.usajobsKey === "string" && b.usajobsKey.trim()) {
-          updates.USAJOBS_API_KEY = b.usajobsKey.trim();
-          nextCfg.usajobsApiKey = b.usajobsKey.trim();
+        if (typeof b.usajobsKey === "string") {
+          const key = b.usajobsKey.trim();
+          if (key) {
+            updates.USAJOBS_API_KEY = key;
+            nextCfg.usajobsApiKey = key;
+          } else {
+            updates.USAJOBS_API_KEY = "";
+            delete nextCfg.usajobsApiKey;
+          }
         }
-        if (typeof b.usajobsEmail === "string" && b.usajobsEmail.trim()) {
-          updates.USAJOBS_EMAIL = b.usajobsEmail.trim();
-          nextCfg.usajobsEmail = b.usajobsEmail.trim();
+        if (typeof b.usajobsEmail === "string") {
+          const email = b.usajobsEmail.trim();
+          if (email) {
+            updates.USAJOBS_EMAIL = email;
+            nextCfg.usajobsEmail = email;
+          } else {
+            updates.USAJOBS_EMAIL = "";
+            delete nextCfg.usajobsEmail;
+          }
         }
         if (typeof b.freehireUrl === "string") {
           const rawUrl = b.freehireUrl.trim();
@@ -2799,9 +2721,15 @@ const server = http.createServer(async (req, res) => {
             nextCfg.freehireUrl = "";
           }
         }
-        if (typeof b.freehireToken === "string" && b.freehireToken.trim()) {
-          updates.FREEHIRE_TOKEN = b.freehireToken.trim();
-          nextCfg.freehireToken = b.freehireToken.trim();
+        if (typeof b.freehireToken === "string") {
+          const token = b.freehireToken.trim();
+          if (token) {
+            updates.FREEHIRE_TOKEN = token;
+            nextCfg.freehireToken = token;
+          } else {
+            updates.FREEHIRE_TOKEN = "";
+            delete nextCfg.freehireToken;
+          }
         }
         updateRootEnv(updates);
         setSetting("tools_config", nextCfg);
@@ -2811,7 +2739,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/scrape-url") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const r = await scrapeJobsFromUrl(b.url, {
         useBrowser: b.useBrowser !== false,
         useFirecrawl: b.useFirecrawl !== false,
@@ -2821,7 +2751,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/queue-job") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       let jobUrl;
       try {
         const u = new URL(String(b.url || "").trim());
@@ -2881,7 +2813,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/run") {
-      const b = await body(req).catch(() => null);
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const action = ACTIONS.find((a) => a.id === b?.id);
       if (!action) return json(res, 400, { error: "unknown action" });
       let input = null;
@@ -2899,7 +2833,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/reply") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const text = String(b.text || "").trim().slice(0, 8000);
       if (!text) return json(res, 400, { error: "Type a message first" });
       const job = reviveJob(String(b.jobId || ""));
@@ -2911,13 +2847,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/skip") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       try { setSkip(b); } catch (e) { return json(res, 400, { error: e.message }); }
       return json(res, 200, { ok: true });
     }
 
     if (req.method === "POST" && url.pathname === "/api/finish") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       const job = jobs.get(String(b.jobId || ""));
       if (!job?.proc) return json(res, 404, { error: "Nothing to finish" });
       finishJob(job);
@@ -2925,7 +2865,9 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/stop") {
-      const b = await body(req).catch(() => ({}));
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
       if (b.jobId) {
         const job = jobs.get(b.jobId);
         if (!job?.proc) return json(res, 404, { error: "not running" });
@@ -2938,7 +2880,7 @@ const server = http.createServer(async (req, res) => {
         // Only script processes inside the two repos — never interactive claude sessions.
         const procs = await externalProcs();
         const p = procs.find((x) => x.pid === Number(b.pid));
-        if (!p || p.isClaude || !["aio", "ops"].includes(p.repo)) return json(res, 403, { error: "can only stop node/python scripts running in the two repos" });
+        if (!p || p.isInteractive || !["aio", "ops"].includes(p.repo)) return json(res, 403, { error: "can only stop node/python scripts running in the two repos; interactive agent sessions are left alone" });
         try { process.kill(p.pid, "SIGTERM"); } catch (e) { return json(res, 500, { error: e.message }); }
         return json(res, 200, { ok: true });
       }
@@ -2954,6 +2896,7 @@ function shutdown() {
       if (j.status !== "stopping") j.status = "stopping";
       stopPid(j.pid);
     }
+    closeJobLog(j);
   }
   process.exit(0);
 }
@@ -2961,6 +2904,7 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 try {
+  loadEnvFile();
   initDb();
   const savedTools = getSetting("tools_config", null);
   if (savedTools && typeof savedTools === "object") {

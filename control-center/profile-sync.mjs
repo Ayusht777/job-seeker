@@ -11,6 +11,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
+import { atomicWrite, readOptional } from "../lib/utils.mjs";
+
 const TAG = "job-search-control";
 const TYPES = ["skill", "project", "certification", "experience", "other"];
 
@@ -26,12 +28,10 @@ export function createProfileStore({ dir, repos }) {
     aioClaude: { tool: "ai-job-search", label: "Project profile (CLAUDE.md)", path: path.join(repos.aio.dir, "CLAUDE.md") },
   };
 
-  const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
+  const read = readOptional;
   const load = () => { try { const d = JSON.parse(read(STORE)); return Array.isArray(d?.facts) ? d.facts : []; } catch { return []; } };
   const save = (facts) => {
-    const tmp = `${STORE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ facts }, null, 2));
-    fs.renameSync(tmp, STORE);
+    atomicWrite(STORE, JSON.stringify({ facts }, null, 2));
   };
 
   // ---------- markdown section helpers ----------
@@ -264,6 +264,18 @@ export function createProfileStore({ dir, repos }) {
       const facts = load();
       facts.push({ id: crypto.randomUUID(), ...f, addedAt: new Date().toISOString() });
       save(facts);
+      return sync();
+    },
+    // Add a batch: validate everything first, persist once, sync once.
+    addMany(inputs) {
+      const list = Array.isArray(inputs) ? inputs : [inputs];
+      const facts = load();
+      for (const input of list) {
+        const f = validate(input);
+        facts.push({ id: crypto.randomUUID(), ...f, addedAt: new Date().toISOString() });
+      }
+      if (!facts.length) return { facts, results: {} };
+      if (list.length) save(facts);
       return sync();
     },
     // From a conversation: skip anything already recorded here, or (for skills) already known to both tools.

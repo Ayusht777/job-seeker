@@ -954,7 +954,7 @@ const PF_TYPES = [
   ["experience", "send", "Achievement at a job"], ["other", "info", "Other info"],
 ];
 ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio" };
-let BESTCV = null;
+let BESTCV = null, bestCvBuildSeen = null;
 let BASE_RESUME = null, baseResumeLoading = false, baseResumeError = null, baseResumeSaving = false;
 let ATS_CHECK = null, atsChecking = false, atsError = null;
 ui.baseRes = { text: "", filename: "base-resume.md", seedOpsCv: true };
@@ -1986,7 +1986,11 @@ async function saveToolsEnvConfig() {
     const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify(payload) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "Failed to save tools config");
-    if (TOOLS_CFG) TOOLS_CFG.config = { ...(TOOLS_CFG.config || {}), ...d };
+    TOOLS_CFG = d;
+    if (TOOLS_CFG?.config) {
+      ui.toolsUsajobsEmail = TOOLS_CFG.config.usajobsEmail || "";
+      ui.toolsFreehireUrl = TOOLS_CFG.config.freehireUrl || "https://freehire.me";
+    }
     ui.toolsUsajobsKey = "";
     ui.toolsFreehireToken = "";
     toast("Saved scraper & agent config to .env");
@@ -2695,14 +2699,13 @@ async function refresh(eager = false) {
   }
   refreshInFlight = (async () => {
     try {
-      const prevFcRunning = running().some((j) => j.actionId === "firecrawl-local-setup");
       const r = await fetch("/api/state", { headers: H });
       if (r.status === 403) return location.reload(); // server restarted with a new key: reload to pick it up
       if (!r.ok) throw 0;
       STATE = await r.json();
-      if (prevFcRunning && !running().some((j) => j.actionId === "firecrawl-local-setup")) loadFirecrawl(true);
-      if (BESTCV?.running && !running().some((j) => j.id === BESTCV.running)) loadProfile();
-      else if (page === "profile" && !BESTCV?.running && running().some((j) => j.actionId === "aio-best-cv")) loadProfile();
+      const buildActive = running().some((j) => j.actionId === "aio-best-cv") ? "building" : null;
+      if (bestCvBuildSeen && !buildActive) { bestCvBuildSeen = null; loadProfile(); }
+      else if (buildActive) bestCvBuildSeen = buildActive;
       render();
       if (drawerJob) updateDrawerHead();
     } catch {

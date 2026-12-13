@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
+import { readOptional } from "../lib/utils.mjs";
+
+const read = readOptional;
 const noComments = (t) => t.replace(/<!--(?!\s*\/?job-search-control:)[\s\S]*?-->\n?/g, "");
 
 // Keep only the `## ` sections of a markdown file whose titles match / don't match.
