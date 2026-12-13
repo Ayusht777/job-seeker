@@ -24,10 +24,10 @@
     --page: #0d0d0d; --surface: #1a1a19; --surface-2: #222220; --surface-3: #2c2c2a;
     --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781; --grid: #2c2c2a; --base: #383835;
     --ring: rgba(255,255,255,.09); --shadow: 0 1px 2px rgba(0,0,0,.3);
-    --accent: #3987e5; --accent-soft: #17304f; --accent-ink: #86b6ef;
+    --accent: #256bc0; --accent-soft: #17304f; --accent-ink: #86b6ef;
     --s1: #3987e5; --s2: #d95926; --s3: #199e70;
     --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #2a78d6; --seq-4: #5598e7; --seq-5: #86b6ef;
-    --good-ink: #0ca30c; --ai: #a58cff; --ai-soft: #2a2240;
+    --good-ink: #0ca30c; --crit: #f06b6b; --ai: #a58cff; --ai-soft: #2a2240;
   }
 }
 :root[data-theme="dark"] {
@@ -35,35 +35,49 @@
   --page: #0d0d0d; --surface: #1a1a19; --surface-2: #222220; --surface-3: #2c2c2a;
   --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781; --grid: #2c2c2a; --base: #383835;
   --ring: rgba(255,255,255,.09); --shadow: 0 1px 2px rgba(0,0,0,.3);
-  --accent: #3987e5; --accent-soft: #17304f; --accent-ink: #86b6ef;
+  --accent: #256bc0; --accent-soft: #17304f; --accent-ink: #86b6ef;
   --s1: #3987e5; --s2: #d95926; --s3: #199e70;
   --seq-1: #184f95; --seq-2: #1c5cab; --seq-3: #2a78d6; --seq-4: #5598e7; --seq-5: #86b6ef;
-  --good-ink: #0ca30c; --ai: #a58cff; --ai-soft: #2a2240;
+  --good-ink: #0ca30c; --crit: #f06b6b; --ai: #a58cff; --ai-soft: #2a2240;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+body { background: var(--page); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; accent-color: var(--accent); }
+::selection { background: var(--accent-soft); color: var(--ink); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 a { color: var(--accent-ink); text-decoration: none; }
 a:hover { text-decoration: underline; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { background: var(--surface-2); border: 1px solid var(--ring); border-radius: 10px; padding: 8px 11px; max-width: 100%; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, select:focus, textarea:focus { border-color: var(--accent); outline: none; }
+h1, h2, h3 { text-wrap: balance; }
+.lead, p { text-wrap: pretty; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
 svg.i { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .row { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Shell */
 .shell { display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; background: linear-gradient(to right, var(--surface) 231px, var(--ring) 231px 232px, var(--page) 232px); }
-aside { background: var(--surface); padding: 18px 14px; display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; height: 100vh; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 18px; font-weight: 650; font-size: 15px; }
+aside { background: var(--surface); padding: 18px 14px; display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; font-weight: 650; font-size: 15px; }
 .brand .logo { width: 30px; height: 30px; border-radius: 9px; background: var(--accent); color: #fff; display: grid; place-items: center; }
-.nav { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; color: var(--ink-2); cursor: pointer; border: 0; background: none; text-align: left; width: 100%; font-weight: 500; }
+.nav-group { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 12px 10px 4px; }
+.nav-group:first-child { padding-top: 2px; }
+.nav { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; color: var(--ink-2); cursor: pointer; border: 0; background: none; text-align: left; width: 100%; font-weight: 500; transition: background .12s, color .12s; }
 .nav:hover { background: var(--surface-2); color: var(--ink); }
 .nav.on { background: var(--accent-soft); color: var(--accent-ink); }
-.nav .count { margin-left: auto; font-size: 11.5px; background: var(--surface-3); color: var(--ink-2); border-radius: 99px; padding: 0 8px; }
+.nav .count { margin-left: auto; font-size: 11.5px; font-variant-numeric: tabular-nums; background: var(--surface-3); color: var(--ink-2); border-radius: 99px; padding: 0 8px; }
 .nav.on .count { background: var(--surface); }
 .side-foot { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 8px 0; border-top: 1px solid var(--ring); }
 .side-foot label { font-size: 12px; color: var(--muted); display: grid; gap: 4px; }
-select { background: var(--surface-2); border: 1px solid var(--ring); border-radius: 8px; padding: 6px 8px; max-width: 100%; }
+select { border-radius: 8px; padding: 6px 8px; }
 .side-foot select { width: 100%; min-width: 0; }
+.subtabs { display: inline-flex; flex-wrap: wrap; gap: 4px; background: var(--surface-2); border: 1px solid var(--ring); border-radius: 12px; padding: 4px; margin-bottom: 18px; }
+.subtabs button { border: 0; background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--ink-2); font-size: 13px; font-weight: 550; }
+.subtabs button:hover { color: var(--ink); }
+.subtabs button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.chip-row { display: inline-flex; align-items: center; gap: 8px; padding: 5px 10px; border: 1px solid var(--grid); background: var(--surface-2); border-radius: 10px; }
+.stat .value, .sl-score, td, th { font-variant-numeric: tabular-nums; }
 main { padding: 26px 32px 60px; max-width: 1280px; width: 100%; margin: 0 auto; min-width: 0; }
 .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
 h1 { font-size: 24px; margin: 0 0 2px; font-weight: 650; letter-spacing: -.2px; }
@@ -192,7 +206,7 @@ a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: #fff; }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .insight { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 13px; color: var(--ink-2); display: flex; gap: 8px; }
 .insight svg.i { color: var(--accent-ink); margin-top: 1px; }
-.empty-chart { height: 150px; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 13px; background: repeating-linear-gradient(135deg, transparent 0 10px, var(--surface-2) 10px 11px); border-radius: 10px; padding: 16px; }
+.empty-chart { height: 150px; display: grid; place-items: center; text-align: center; color: var(--muted); font-size: 13px; background: var(--surface-2); border: 1px dashed var(--grid); border-radius: 10px; padding: 16px; }
 
 /* Table */
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -545,13 +559,14 @@ const ICONS = {
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   file: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
 const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}</svg>`;
 
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -621,18 +636,39 @@ function activeStages() {
 function renderNav() {
   const s = STATE?.repos;
   const busy = running().length + externalScripts().length;
-  const items = [
-    ["overview", "home", "Overview", ""],
-    ["ops", "brief", "career-ops", s ? fmt(s.ops.pipeline.pending) : ""],
-    ["aio", "robot", "ai-job-search", s && s.aio.rank.top.length ? fmt(s.aio.rank.top.length) : ""],
-    ["providers", "globe", "Providers", PROVIDERS ? String(PROVIDERS.filter((p) => p.enabled).length || "") : ""],
-    ["profile", "user", "My profile", PROFILE ? String(PROFILE.facts.length || "") : ""],
-    ["apps", "send", "Applications", s ? String(appliedCount(s.ops.tracker) + appliedCount(s.aio.tracker)) : ""],
-    ["activity", "pulse", "Activity", busy ? busy + " live" : ""],
-    ["usage", "chart", "AI usage", ""],
+  const groups = [
+    {
+      label: "Workspace",
+      items: [["overview", "home", "Overview", ""]],
+    },
+    {
+      label: "Find & Apply",
+      items: [
+        ["ops", "brief", "career-ops", s ? fmt(s.ops.pipeline.pending) : ""],
+        ["aio", "robot", "ai-job-search", s && s.aio.rank.top.length ? fmt(s.aio.rank.top.length) : ""],
+        ["providers", "globe", "Job Scraper & Boards", PROVIDERS ? String(PROVIDERS.filter((p) => p.enabled).length || "") : ""],
+      ],
+    },
+    {
+      label: "Profile & Tracking",
+      items: [
+        ["profile", "user", "My profile & CV", PROFILE ? String(PROFILE.facts.length || "") : ""],
+        ["apps", "send", "Applications", s ? String(appliedCount(s.ops.tracker) + appliedCount(s.aio.tracker)) : ""],
+      ],
+    },
+    {
+      label: "System",
+      items: [
+        ["settings", "settings", "Settings", ""],
+        ["activity", "pulse", "Activity", busy ? busy + " live" : ""],
+        ["usage", "chart", "AI usage", ""],
+      ],
+    },
   ];
-  const navHtml = items.map(([id, icn, label, count]) => `<button class="nav ${page === id ? "on" : ""}" data-nav="${id}">${ic(icn)}${label}${count ? `<span class="count">${count}</span>` : ""}</button>`).join("");
-  $("#mnav").innerHTML = navHtml;
+  const navBtn = ([id, icn, label, count]) => `<button class="nav ${page === id ? "on" : ""}" data-nav="${id}">${ic(icn)}${label}${count ? `<span class="count">${count}</span>` : ""}</button>`;
+  const sideHtml = groups.map((g) => `<div class="nav-group">${g.label}</div>${g.items.map(navBtn).join("")}`).join("");
+  const mobileHtml = groups.flatMap((g) => g.items).map(navBtn).join("");
+  $("#mnav").innerHTML = mobileHtml;
   if (!$("#side").dataset.built) {
     $("#side").dataset.built = 1;
     $("#side").innerHTML = `
@@ -654,7 +690,7 @@ function renderNav() {
     const ms = $("#modelPref");
     ms.onchange = () => { try { localStorage.setItem("cc-model", ms.value); } catch {} toast(`AI model: ${modelLabel(ms.value)}`); };
   }
-  $("#sideNav").innerHTML = navHtml;
+  $("#sideNav").innerHTML = sideHtml;
   $("#conn").innerHTML = STATE ? `<span class="dot on"></span>Connected · live` : `<span class="dot"></span>Offline`;
 }
 
@@ -1758,11 +1794,11 @@ async function loadFirecrawl(syncUrl = false) {
   } finally {
     fcLoading = false;
   }
-  if (page === "providers" || page === "overview") render(true);
+  if (page === "settings" || page === "overview") render(true);
 }
 async function saveFirecrawlConfig(clear = false) {
   FC_SAVING = true;
-  if (page === "providers") render(true);
+  if (page === "settings") render(true);
   try {
     let payload;
     if (clear) {
@@ -1797,13 +1833,13 @@ async function saveFirecrawlConfig(clear = false) {
     toast(err.message);
   } finally {
     FC_SAVING = false;
-    if (page === "providers" || page === "overview") render(true);
+    if (page === "settings" || page === "overview") render(true);
   }
 }
 async function testFirecrawl() {
   FC_TESTING = true;
   FC_TEST_RES = null;
-  if (page === "providers") render(true);
+  if (page === "settings") render(true);
   try {
     const payload = {
       mode: $("#fcMode")?.value || ui.fcMode || "auto",
@@ -1818,7 +1854,7 @@ async function testFirecrawl() {
     FC_TEST_RES = { ok: false, status: 0, message: err.message };
   } finally {
     FC_TESTING = false;
-    if (page === "providers") render(true);
+    if (page === "settings") render(true);
   }
 }
 function renderFirecrawlCard() {
@@ -1949,11 +1985,11 @@ async function loadToolsConfig() {
   } finally {
     toolsLoading = false;
   }
-  if (page === "providers") render(true);
+  if (page === "settings") render(true);
 }
 async function toggleToolItem(op, name, enable) {
   toolsToggling = `${op}:${name}`;
-  if (page === "providers") render(true);
+  if (page === "settings") render(true);
   try {
     const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify({ op, name, enable }) });
     const d = await r.json().catch(() => ({}));
@@ -1964,12 +2000,12 @@ async function toggleToolItem(op, name, enable) {
     toast(err.message);
   } finally {
     toolsToggling = null;
-    if (page === "providers") render(true);
+    if (page === "settings") render(true);
   }
 }
 async function saveToolsEnvConfig() {
   toolsSaving = true;
-  if (page === "providers") render(true);
+  if (page === "settings") render(true);
   try {
     const payload = {
       op: "save-env",
@@ -1998,27 +2034,90 @@ async function saveToolsEnvConfig() {
     toast(err.message);
   } finally {
     toolsSaving = false;
-    if (page === "providers") render(true);
+    if (page === "settings") render(true);
   }
 }
-function renderToolsConfigCard() {
-  if (!TOOLS_CFG) {
-    if (toolsError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><button class="btn sm" data-retry="tools">Retry</button></div><p class="small muted">${esc(toolsError)}</p></div>`;
-    loadToolsConfig();
-    return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><span class="small muted">Loading…</span></div></div>`;
-  }
+function ensureToolsLoaded() {
+  if (TOOLS_CFG) return true;
+  if (!toolsError) loadToolsConfig();
+  return false;
+}
+function renderToolsLoadingCard(title) {
+  if (toolsError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(title)}</h2><button class="btn sm" data-retry="tools">Retry</button></div><p class="small muted">${esc(toolsError)}</p></div>`;
+  return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>${esc(title)}</h2><span class="small muted">Loading…</span></div></div>`;
+}
+function renderAiBrowserCard() {
+  if (!ensureToolsLoaded()) return renderToolsLoadingCard("AI Agent & Browser");
   const t = TOOLS_CFG;
   const cfg = t.config || {};
+  return `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>AI Agent &amp; Browser</h2><span class="tag ${t.agyAvailable ? "ok" : "stopped"}">${t.agyAvailable ? "agy CLI ready" : "agy CLI not found"}</span></div>
+      <p class="sub">Choose which AI CLI runs agent tasks and which local browser engine powers Tier 2 scraping. Saved to SQLite and <code>.env</code>.</p>
+      <div class="pf-grid">
+        <label class="field">Default AI CLI <code>AGENT_PROVIDER</code>
+          <select id="toolsProvider">
+            <option value="agy" ${(ui.toolsProvider || cfg.agentProvider) === "agy" ? "selected" : ""}>agy (Antigravity)</option>
+            <option value="claude" ${(ui.toolsProvider || cfg.agentProvider) === "claude" ? "selected" : ""}>claude (Claude Code)</option>
+            <option value="opencode" ${(ui.toolsProvider || cfg.agentProvider) === "opencode" ? "selected" : ""}>opencode (OpenCode)</option>
+          </select>
+        </label>
+        <label class="field">Browser Engine <code>AGENT_BROWSER_ENGINE</code>
+          <select id="toolsEngine">
+            <option value="chrome" ${(ui.toolsEngine || cfg.browserEngine) === "chrome" ? "selected" : ""}>chrome (Default)</option>
+            <option value="lightpanda" ${(ui.toolsEngine || cfg.browserEngine) === "lightpanda" ? "selected" : ""}>lightpanda (Fast headless)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:12px;margin-top:12px">
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px">
+          <input type="checkbox" id="toolsTelemetry" ${ui.toolsTelemetry ? "checked" : ""}> Disable Lightpanda telemetry (<code>LIGHTPANDA_DISABLE_TELEMETRY</code>)
+        </label>
+        <button class="btn primary" id="toolsSaveBtn" data-toolssave="1" ${toolsSaving ? "disabled" : ""}>${ic("check")}${toolsSaving ? "Saving…" : "Save AI & browser"}</button>
+      </div>
+      ${!cfg.lightpandaInstalled ? `<p class="small muted" style="margin:8px 0 0">Note: <code>lightpanda</code> binary not detected on PATH; <code>chrome</code> is used as fallback.</p>` : ""}
+    </div>`;
+}
+function renderFeedApisCard() {
+  if (!ensureToolsLoaded()) return renderToolsLoadingCard("Job Feed APIs");
+  const cfg = TOOLS_CFG.config || {};
+  return `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Job Feed APIs</h2><span class="small muted">Tier 1 direct feeds</span></div>
+      <p class="sub">Optional credentials for official REST job feeds. Public Greenhouse, Lever, Ashby, Arbeitnow, and Remotive feeds need no keys.</p>
+      <div class="pf-grid">
+        <label class="field">USAJOBS API Key <code>USAJOBS_API_KEY</code>
+          <input id="toolsUsajobsKey" type="password" value="${esc(ui.toolsUsajobsKey)}" placeholder="${cfg.hasUsajobsKey ? "Configured (enter to replace)" : "Optional USAJOBS API key"}">
+        </label>
+        <label class="field">USAJOBS Email <code>USAJOBS_EMAIL</code>
+          <input id="toolsUsajobsEmail" type="email" value="${esc(ui.toolsUsajobsEmail)}" placeholder="you@example.com">
+        </label>
+        <label class="field">Freehire URL <code>FREEHIRE_URL</code>
+          <input id="toolsFreehireUrl" type="url" value="${esc(ui.toolsFreehireUrl || cfg.freehireUrl || "https://freehire.me")}" placeholder="https://freehire.me">
+        </label>
+        <label class="field">Freehire Token <code>FREEHIRE_TOKEN</code>
+          <input id="toolsFreehireToken" type="password" value="${esc(ui.toolsFreehireToken)}" placeholder="${cfg.hasFreehireToken ? "Configured (enter to replace)" : "Optional — only if self-hosted instance requires it"}">
+        </label>
+      </div>
+      <div class="pf-actions">
+        <button class="btn primary" data-toolssave="1" ${toolsSaving ? "disabled" : ""}>${ic("check")}${toolsSaving ? "Saving…" : "Save feed APIs"}</button>
+        <span class="small muted">Freehire’s public API (<code>freehire.me</code>) is keyless.</span>
+      </div>
+    </div>`;
+}
+function renderExtensionsCard() {
+  if (!ensureToolsLoaded()) return renderToolsLoadingCard("MCP Servers, Plugins & Skills");
+  const t = TOOLS_CFG;
   const mcps = t.mcpServers || [];
   const plugins = t.plugins || [];
   const skills = t.skills || [];
   return `
     <div class="card" style="margin-bottom:16px">
-      <div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><span class="tag ${t.agyAvailable ? "ok" : "stopped"}">${t.agyAvailable ? "agy CLI ready" : "agy CLI not found"}</span></div>
-      <p class="small muted" style="margin:6px 0 0">All settings, MCP/plugin/skill states, and providers are persisted in SQLite (<code>local-data/job-search.db</code>).</p>
+      <div class="card-head"><h2>MCP Servers, Plugins &amp; Skills</h2><span class="tag ${t.agyAvailable ? "ok" : "stopped"}">${t.agyAvailable ? "agy CLI ready" : "agy CLI not found"}</span></div>
+      <p class="sub">Toggle MCP servers, <code>agy</code> plugins, and workspace skills (<code>.agents/skills/</code>). States persist in SQLite (<code>local-data/job-search.db</code>).</p>
       <div style="margin-top:12px">
-        <div style="font-weight:600;font-size:13.5px;margin-bottom:6px">MCP Servers</div>
-        ${mcps.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Target / Command</th><th>Action</th></tr></thead><tbody>
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px">MCP Servers</div>
+        ${mcps.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Target / Command</th><th style="text-align:right">Action</th></tr></thead><tbody>
           ${mcps.map((m) => {
             const on = String(m.status || "").toLowerCase() === "enabled";
             const busy = toolsToggling === `mcp-toggle:${m.name}`;
@@ -2027,96 +2126,78 @@ function renderToolsConfigCard() {
               <td>${esc(m.type || "—")}</td>
               <td><span class="tag ${on ? "ok" : "stopped"}">${esc(m.status || (on ? "enabled" : "disabled"))}</span></td>
               <td><code class="small">${esc(m.target || "—")}</code></td>
-              <td><button class="btn sm" data-mcptoggle="${esc(m.name)}" data-enable="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : on ? "Disable" : "Enable"}</button></td>
+              <td class="acts"><button class="btn sm" data-mcptoggle="${esc(m.name)}" data-enable="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : on ? "Disable" : "Enable"}</button></td>
             </tr>`;
           }).join("")}
         </tbody></table></div>` : `<p class="small muted">No MCP servers found.</p>`}
       </div>
-      <div style="margin-top:16px">
-        <div style="font-weight:600;font-size:13.5px;margin-bottom:6px">Plugins &amp; Workspace Skills</div>
-        ${plugins.length ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--grid)">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px">Plugins (<code>agy</code>)</div>
+        ${plugins.length ? `<div class="row" style="gap:8px;flex-wrap:wrap">
           ${plugins.map((p) => {
             const busy = toolsToggling === `plugin-toggle:${p.name}`;
-            return `<div class="row" style="align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--border);border-radius:6px">
+            return `<div class="chip-row">
               <span class="tag ${p.enabled ? "ok" : "stopped"}">${esc(p.name)}${p.version ? ` v${esc(p.version)}` : ""}</span>
               <button class="btn sm" data-plugintoggle="${esc(p.name)}" data-enable="${p.enabled ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : p.enabled ? "Disable" : "Enable"}</button>
             </div>`;
           }).join("")}
         </div>` : `<p class="small muted">No <code>agy</code> plugins found.</p>`}
-        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
-          <span class="small muted">Workspace skills (<code>.agents/skills/</code>):</span>
+      </div>
+      <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--grid)">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px">Workspace Skills (<code>.agents/skills/</code>)</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
           ${skills.length ? skills.map((raw) => {
             const s = typeof raw === "string" ? { name: raw, enabled: true } : raw;
             const busy = toolsToggling === `skill-toggle:${s.name}`;
-            return `<div class="row" style="align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--border);border-radius:6px">
+            return `<div class="chip-row">
               <span class="tag ${s.enabled ? "ok" : "stopped"}">${esc(s.name)}</span>
               <button class="btn sm" data-skilltoggle="${esc(s.name)}" data-enable="${s.enabled ? 0 : 1}" ${busy ? "disabled" : ""}>${busy ? "…" : s.enabled ? "Disable" : "Enable"}</button>
             </div>`;
-          }).join("") : `<span class="small muted">None</span>`}
+          }).join("") : `<span class="small muted">No workspace skills found.</span>`}
         </div>
-      </div>
-      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
-        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px">Scraper &amp; Agent Config</div>
-        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">AGENT_PROVIDER
-            <select id="toolsProvider">
-              <option value="agy" ${(ui.toolsProvider || cfg.agentProvider) === "agy" ? "selected" : ""}>agy</option>
-              <option value="claude" ${(ui.toolsProvider || cfg.agentProvider) === "claude" ? "selected" : ""}>claude</option>
-              <option value="opencode" ${(ui.toolsProvider || cfg.agentProvider) === "opencode" ? "selected" : ""}>opencode</option>
-            </select>
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">AGENT_BROWSER_ENGINE
-            <select id="toolsEngine">
-              <option value="chrome" ${(ui.toolsEngine || cfg.browserEngine) === "chrome" ? "selected" : ""}>chrome</option>
-              <option value="lightpanda" ${(ui.toolsEngine || cfg.browserEngine) === "lightpanda" ? "selected" : ""}>lightpanda</option>
-            </select>
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;padding-bottom:6px">
-            <input type="checkbox" id="toolsTelemetry" ${ui.toolsTelemetry ? "checked" : ""}> LIGHTPANDA_DISABLE_TELEMETRY
-          </label>
-        </div>
-        ${!cfg.lightpandaInstalled ? `<p class="small muted" style="margin:6px 0 0">Note: <code>lightpanda</code> binary not detected on PATH; <code>chrome</code> is used as fallback.</p>` : ""}
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">USAJOBS_API_KEY
-            <input id="toolsUsajobsKey" type="password" value="${esc(ui.toolsUsajobsKey)}" placeholder="${cfg.hasUsajobsKey ? "Configured (enter to replace)" : "Optional USAJOBS API key"}">
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">USAJOBS_EMAIL
-            <input id="toolsUsajobsEmail" type="email" value="${esc(ui.toolsUsajobsEmail)}" placeholder="you@example.com">
-          </label>
-        </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">FREEHIRE_URL
-            <input id="toolsFreehireUrl" type="url" value="${esc(ui.toolsFreehireUrl || cfg.freehireUrl || "https://freehire.me")}" placeholder="https://freehire.me">
-          </label>
-          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">FREEHIRE_TOKEN
-            <input id="toolsFreehireToken" type="password" value="${esc(ui.toolsFreehireToken)}" placeholder="${cfg.hasFreehireToken ? "Configured (enter to replace)" : "Optional — only if your instance requires it"}">
-          </label>
-          <button class="btn primary" id="toolsSaveBtn" ${toolsSaving ? "disabled" : ""}>${toolsSaving ? "Saving…" : "Save config"}</button>
-        </div>
-        <p class="small muted" style="margin:6px 0 0">Freehire’s public API is keyless; set <code>FREEHIRE_URL</code> for a self-hosted instance and <code>FREEHIRE_TOKEN</code> only if that instance asks for one. Values are saved to SQLite and <code>.env</code>.</p>
       </div>
     </div>`;
 }
+function renderSettings() {
+  const tab = ui.settingsTab || "all";
+  const tabs = [
+    ["all", "All settings"],
+    ["agent", "AI & Browser"],
+    ["scraping", "Scraping & APIs"],
+    ["extensions", "MCP, Plugins & Skills"],
+  ];
+  return `
+    <div class="topbar">
+      <div><h1>Settings</h1><p class="lead">Configure your AI CLI, browser engine, Firecrawl, job feed APIs, MCP servers, plugins, and workspace skills. Persisted in SQLite and <code>.env</code>.</p></div>
+    </div>
+    <div class="subtabs" role="tablist" aria-label="Settings sections">
+      ${tabs.map(([id, label]) => `<button role="tab" aria-selected="${tab === id}" class="${tab === id ? "on" : ""}" data-settingstab="${id}">${label}</button>`).join("")}
+    </div>
+    ${(tab === "all" || tab === "agent") ? renderAiBrowserCard() : ""}
+    ${(tab === "all" || tab === "scraping") ? `${renderFirecrawlCard()}${renderFeedApisCard()}` : ""}
+    ${(tab === "all" || tab === "extensions") ? renderExtensionsCard() : ""}`;
+}
 function renderProviders() {
   if (!PROVIDERS) {
-    if (providersError) return `${renderFirecrawlCard()}<div class="card empty"><h3>Couldn't load providers</h3><p class="small muted">${esc(providersError)}</p><button class="btn sm" data-retry="providers">Retry</button></div>`;
+    if (providersError) return `<div class="card empty"><h3>Couldn't load providers</h3><p class="small muted">${esc(providersError)}</p><button class="btn sm" data-retry="providers">Retry</button></div>`;
     loadProviders();
-    return `<div class="empty"><h3>Loading providers…</h3></div>`;
+    return `<div class="empty"><h3>Loading job boards…</h3></div>`;
   }
   const res = SCRAPE_RES;
   const jobs = res?.jobs || [];
   const visibleJobs = ui.scrapeAll ? jobs : jobs.slice(0, 50);
   return `
-    <div class="topbar"><div><h1>Providers &amp; URL Scraper</h1><p class="lead">Scrape jobs from any URL (direct first → local browser → Firecrawl fallback) and manage third-party job providers.</p></div></div>
-    ${renderFirecrawlCard()}
-    ${renderToolsConfigCard()}
+    <div class="topbar">
+      <div><h1>Job Scraper &amp; Boards</h1><p class="lead">Scrape jobs from any URL (direct ATS APIs → local browser → Firecrawl fallback) and manage your saved job boards.</p></div>
+      <button class="btn" data-nav="settings">${ic("settings")}Scraper &amp; AI Settings</button>
+    </div>
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Scrape jobs from URL</h2><span class="small muted">Tries direct fetch first without Firecrawl</span></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;width:100%">
         <input id="scrapeUrl" type="url" placeholder="https://boards.greenhouse.io/company or any careers page URL" value="${esc(ui.scrapeUrl || res?.url || "")}" style="flex:1;min-width:260px">
         <button class="btn primary" id="scrapeBtn" ${SCRAPING ? "disabled" : ""}>${ic("search")}${SCRAPING ? "Scraping…" : "Scrape jobs"}</button>
       </div>
-      <div class="row" style="gap:16px;margin-top:8px;font-size:13px">
+      <div class="row" style="gap:16px;margin-top:10px;font-size:13px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="scrapeBrowser" ${ui.scrapeBrowser ? "checked" : ""}> Use local browser fallback (<code>agent-browser</code>)</label>
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="scrapeFirecrawl" ${ui.scrapeFirecrawl ? "checked" : ""}> Use Firecrawl fallback if direct &amp; browser fail</label>
       </div>
@@ -2125,7 +2206,7 @@ function renderProviders() {
           ${res.ok ? `✓ Scraped via <b>${esc(res.method)}</b> · found <b>${jobs.length}</b> job link(s)` : `✕ ${esc(res.error || "Scrape failed")}`}
           ${res.attempts?.length ? ` · tried: ${res.attempts.map((a) => `${esc(a.method)} (${a.ok ? "ok" : "failed"})`).join(" → ")}` : ""}
         </div>
-        ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th>Actions</th></tr></thead><tbody>
+        ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th style="text-align:right">Actions</th></tr></thead><tbody>
           ${visibleJobs.map((j) => `<tr>
             <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${esc(j.url)}</div></td>
             <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button></td>
@@ -2135,14 +2216,14 @@ function renderProviders() {
       </div>` : ""}
     </div>
     <div class="card">
-      <div class="card-head"><h2>Third-party job providers</h2><span class="small muted">${PROVIDERS.filter((p) => p.enabled).length} enabled</span></div>
-      <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0">
+      <div class="card-head"><h2>Saved Job Boards &amp; Providers</h2><span class="small muted">${PROVIDERS.filter((p) => p.enabled).length} enabled</span></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0;width:100%">
         <input id="pvName" value="${esc(ui.pvName)}" placeholder="Provider name (e.g. Cutshort, Instahyre)" style="min-width:180px;flex:1">
         <input id="pvUrl" type="url" value="${esc(ui.pvUrl)}" placeholder="https://example.com/jobs" style="min-width:220px;flex:2">
         <select id="pvCat">${["Job Board", "ATS", "Custom"].map((c) => `<option value="${c}" ${ui.pvCat === c ? "selected" : ""}>${c}</option>`).join("")}</select>
         <button class="btn primary" id="pvAddBtn">${ic("plus")}Add provider</button>
       </div>
-      <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+      <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody>
         ${PROVIDERS.map((p) => `<tr>
           <td><b>${esc(p.name)}</b><div class="small muted"><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></div></td>
           <td>${esc(p.category || "Custom")}</td>
@@ -2150,7 +2231,7 @@ function renderProviders() {
           <td class="acts">
             <button class="btn sm primary" data-pvscrape="${esc(p.url)}">${ic("search")}Scrape</button>
             <button class="btn sm" data-pvtoggle="${esc(p.id)}">${p.enabled ? "Disable" : "Enable"}</button>
-            <button class="btn sm danger" data-pvdel="${esc(p.id)}">${ic("trash")}</button>
+            <button class="btn sm danger" data-pvdel="${esc(p.id)}" aria-label="Delete ${esc(p.name)}">${ic("trash")}</button>
           </td>
         </tr>`).join("")}
       </tbody></table></div>
@@ -2187,8 +2268,8 @@ function render(force = false) {
   renderNav();
   // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
   const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
-  // Profile, apps, usage, and providers pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
-  if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "usage" || page === "providers") && renderedPage === page))) {
+  // Profile, apps, usage, providers, and settings pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
+  if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "usage" || page === "providers" || page === "settings") && renderedPage === page))) {
     tickDurations();
     return;
   }
@@ -2196,7 +2277,7 @@ function render(force = false) {
   lastSig = sig;
   const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart, caretEnd = document.activeElement?.selectionEnd;
   const scrolls = [...document.querySelectorAll(".table-wrap")].map((e) => e.scrollTop);
-  $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "activity" ? renderActivity() : renderOverview();
+  $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "settings" ? renderSettings() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "activity" ? renderActivity() : renderOverview();
   [...document.querySelectorAll(".table-wrap")].forEach((e, i) => (e.scrollTop = scrolls[i] || 0));
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caretEnd ?? caret); } catch {} } }
 }
@@ -2592,7 +2673,9 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#fcClearBtn")) saveFirecrawlConfig(true);
   if (e.target.closest("#fcTestBtn")) testFirecrawl();
   if (e.target.closest("#fcGuideBtn")) { ui.fcGuideOpen = !ui.fcGuideOpen; render(true); }
-  if (e.target.closest("#toolsSaveBtn")) saveToolsEnvConfig();
+  if (e.target.closest("#toolsSaveBtn") || e.target.closest("[data-toolssave]")) saveToolsEnvConfig();
+  const stab = e.target.closest("[data-settingstab]");
+  if (stab) { ui.settingsTab = stab.dataset.settingstab; render(true); }
   const mcpTog = e.target.closest("[data-mcptoggle]");
   if (mcpTog) toggleToolItem("mcp-toggle", mcpTog.dataset.mcptoggle, mcpTog.dataset.enable === "1");
   const plugTog = e.target.closest("[data-plugintoggle]");
