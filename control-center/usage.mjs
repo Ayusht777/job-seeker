@@ -28,10 +28,14 @@ function firstPrompt(lines) {
 }
 
 export function taskOf(prompt) {
-  if (/aio-fill-form/.test(prompt)) return "Fill form (ai-job-search)";
-  const cmd = (prompt.match(/<command-name>\/?([\w-]+)<\/command-name>/) || [])[1];
-  const args = ((prompt.match(/<command-args>([\s\S]*?)<\/command-args>/) || [])[1] || "").trim();
-  const raw = cmd ? `/${cmd} ${args}` : prompt.trim();
+  const txt = String(prompt || "");
+  if (/aio-fill-form/.test(txt)) return "Fill form (ai-job-search)";
+  if (/You are an expert CV writer working in LaTeX/.test(txt)) return "Best CV (ai-job-search)";
+  const cmd = (txt.match(/<command-name>\/?([\w-]+)<\/command-name>/) || [])[1];
+  const args = ((txt.match(/<command-args>([\s\S]*?)<\/command-args>/) || [])[1] || "").trim();
+  const wrappedCmd = (txt.match(/(?:^|\n)Task:\s*(\/[\w-]+[^\n]*)/) || [])[1]
+    || (txt.match(/(?:^|\n)(\/(?:career-ops|scrape|job-scraper|rank|apply|upskill|setup|interview)\b[^\n]*)/) || [])[1];
+  const raw = cmd ? `/${cmd} ${args}` : (wrappedCmd || txt).trim();
   const m = raw.match(/^\/([\w-]+)\s*(\S*)/);
   if (!m) return "Other chat";
   const [, c, a] = m;

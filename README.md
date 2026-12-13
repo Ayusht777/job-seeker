@@ -1,86 +1,29 @@
 # Job Search Control
 
-A local dashboard (`control-center/`) that runs two open-source AI job-search tools from one place, with support for **Bun**, **Google Antigravity (`agy`)** or **Claude Code (`claude`)**, a **3-tier URL job scraper** (direct → `agent-browser` → Firecrawl), a **Providers** manager, and optional **Auto-apply** after review:
+Local dashboard ([control-center/](control-center/)) with scraping helpers ([lib/](lib/)) that runs two open-source AI job-search tools from one interface:
 
-- **[career-ops](https://github.com/career-ops-hq/career-ops)** scans company job boards, scores each job and tracks your applications.
-- **[ai-job-search](https://github.com/MadsLorentzen/ai-job-search)** finds and ranks jobs, then writes a tailored CV and cover letter for each one.
+- **[career-ops](https://github.com/career-ops-hq/career-ops)** — scans company job boards (`scan.mjs`), evaluates roles against your CV, and tracks applications.
+- **[ai-job-search](https://github.com/MadsLorentzen/ai-job-search)** — searches boards, ranks matches, and generates tailored LaTeX CVs and cover letters.
 
-> **Human-in-the-loop by default:** **Fill form** (`ops-fill-form`, `aio-fill-form`) fills out forms and uploads PDFs, then stops before Submit so you review and send. After you verify a job, you can optionally use **Auto-apply** (`ops-auto-apply`), which fills and submits that approved job automatically (stopping only for logins, CAPTCHAs, or missing required fields).
+Supports **Bun** (or Node.js 22.13+), **`agy` (Antigravity CLI) / `claude` (Claude Code)** provider switching, a **Providers & 3-tier URL scraper** (`direct` → `agent-browser` → Firecrawl), and **opt-in Auto-apply** after you verify a job.
 
----
-
-## Feature List
-
-| Feature | How it works | Cost |
-|---|---|---|
-| **Find (`ops-scan`, `aio-scrape-ai`)** | `career-ops` scans company boards via `scan.mjs` (free); `ai-job-search` searches boards with AI. | Scan is free · AI search uses credits |
-| **Verify Open (`ops-scan-verify`)** | Checks postings during scan via ATS APIs, optional Firecrawl ([lib/firecrawl.mjs](lib/firecrawl.mjs)), and Playwright. | Free (or Firecrawl credits if configured) |
-| **Providers & 3-Tier URL Scraper** | Manage third-party job providers (Greenhouse, Lever, Ashby, LinkedIn, Naukri, Wellfound, custom) and scrape any URL in 3 tiers: **1) Direct fetch / ATS JSON API** → **2) Local `agent-browser`** → **3) Firecrawl**. Queue found jobs straight into `career-ops/data/pipeline.md`. | Free (Firecrawl only as fallback if configured) |
-| **Score & Shortlist** | AI ranks/evaluates jobs against your CV/profile; dashboard sorts by region (`INDIA_RE` first, then remote, then abroad). | Uses AI |
-| **Skip / Bring back** | Hides unwanted jobs in `control-center/skipped.json` and syncs skips back into both `career-ops/data/pipeline.md` and `ai-job-search/job_scraper/seen_jobs.json`. | Free |
-| **Prepare (`aio-apply-ai`)** | Checks fit, asks clarifying questions in chat, and generates a tailored CV and cover letter PDF. | Uses AI |
-| **Fill form (human review)** | Opens the application form in a browser, fills fields and uploads PDFs, and **stops before Submit**. | Uses AI |
-| **Auto-apply (opt-in)** | `ops-auto-apply`: after you verify a job, fills and submits it automatically unless blocked by login/CAPTCHA/missing info. | Uses AI |
-| **Track & Analytics** | Shows applications, statuses, scan history, and pipeline charts in one view. | Free |
-| **My profile & Best CV** | Add skills/projects/certifications once (synced to both tools) or build a 2-page general CV (`cv-build.mjs`) compiled with `lualatex` and checked via `pdftotext`. | Profile sync is free · Best CV uses 1 AI step |
-| **Live Connected Models** | Automatically queries `agy models` (for `agy`) or exposes Claude models (`opus`/`sonnet`/`haiku`), plus a `Smart` preset that picks fast vs. high-capability models per task. | Free |
-| **AI usage** | Tracks run history and token/cost estimates across dashboard and local sessions. | Free |
+> **Human-in-the-loop by default:** **Fill form** (`ops-fill-form`, `aio-fill-form`) fills fields and uploads PDFs, then stops before Submit so you review and send. Only the explicit **Auto-apply** (`ops-auto-apply`) action submits an already-verified job automatically (stopping on logins, CAPTCHAs, or missing required fields).
 
 ---
 
-## What Changed in This Setup
+## Quick Start (Bun)
 
-Compared to the upstream `job-search` dashboard:
-
-1. **Bun Runtime & Root Scripts ([package.json](package.json)):**
-   - Added `package.json` with `start`, `dev`, `scan`, and `scan:verify` running on **Bun**.
-   - Updated [control-center/server.mjs](control-center/server.mjs) child spawns (`ops-scan`, `ops-liveness`, `ops-tracker`, etc.) from hardcoded `"node"` to `process.execPath` so child scripts inherit Bun automatically.
-2. **Google Antigravity (`agy`) & Connected Model Discovery ([control-center/server.mjs](control-center/server.mjs), [control-center/index.html](control-center/index.html)):**
-   - Added `AGENT_PROVIDER=agy|claude` support (auto-selects `agy` if `agy` is on `PATH` and `claude` is not).
-   - Replaced hardcoded model options with live model discovery via `agy models` (`GET /api/actions` and `GET /api/models`), wired into the sidebar **AI model** selector and `pickModel()`.
-   - Mapped session resume to `--conversation <id>` (reading `conversation_id || session_id`) and failed runs on non-zero exit or `status !== "SUCCESS"`.
-3. **Providers Section & 3-Tier URL Scraper ([lib/job-scraper.mjs](lib/job-scraper.mjs), [lib/firecrawl.mjs](lib/firecrawl.mjs)):**
-   - Added **Providers** tab (`GET/POST /api/providers`, saved in `control-center/providers.json`), `POST /api/scrape-url`, and `POST /api/queue-job`.
-   - Scraper tries **Direct HTTP + Greenhouse/Lever/Ashby JSON APIs** first (no Firecrawl), falls back to **`agent-browser`**, and uses **Firecrawl** (`/v1/scrape`) only if both fail.
-   - Wired `lib/firecrawl.mjs` into `verifyOffers()` inside `career-ops/scan.mjs` as a fast pre-Playwright check when `FIRECRAWL_API_KEY` or `FIRECRAWL_URL` is set.
-4. **Opt-in Auto-Apply & Core Reliability Fixes:**
-   - Added `ops-auto-apply` (**Auto-apply** button) next to **Fill form** for verified jobs.
-   - Added `onPath()` (with Windows `PATHEXT` handling), `shutdown()` guard so `"stopping"` jobs stay `"stopped"`, `proc.on("error")` failure handling, scoped `## Pending` / escaped-pipe (`\|`) markdown table parsing, and `.agents/skills` symlinks for `career-ops` and `ai-job-search`.
-
----
-
-## Requirements
-
-- Linux or macOS (Windows `PATHEXT` path lookup is supported in `onPath()`, WSL recommended for full tooling)
-- [Bun](https://bun.sh) (installed at `~/.bun/bin/bun`) or Node.js 22.13+
-- Python 3.10+ (for `ai-job-search` tools)
-- At least one AI CLI: **[Antigravity CLI (`agy`)](https://antigravity.google/cli)** or **[Claude Code (`claude`)](https://claude.com/claude-code)**
-- `pdftotext` and LaTeX (`lualatex` / TinyTeX) for Best CV / PDF compilation
-- Optional: `agent-browser` (installed globally via Bun and registered as an `agy` MCP server) and a `FIRECRAWL_API_KEY` (or self-hosted `FIRECRAWL_URL`)
-
----
-
-## How to Run
-
-### 1. Run with Bun (Recommended)
-
-If Bun is not yet in your shell `PATH`:
+If Bun is installed at `~/.bun/bin` and not on `PATH` yet:
 
 ```bash
 export PATH="$HOME/.bun/bin:$PATH"
 ```
 
-Start the dashboard from the repo root:
+Run from the repository root ([package.json](package.json)):
 
 ```bash
-bun run start
-# open http://localhost:4600
-```
-
-Other root scripts in [package.json](package.json):
-
-```bash
-bun run dev          # run dashboard with bun --watch
+bun run start        # start dashboard at http://localhost:4600
+bun run dev          # start dashboard with bun --watch
 bun run scan         # run career-ops/scan.mjs
 bun run scan:verify  # run career-ops/scan.mjs --verify
 ```
@@ -91,66 +34,121 @@ Custom port:
 CC_PORT=4700 bun run start
 ```
 
-### 2. Run with Antigravity (`agy`) vs Claude Code (`claude`)
+First-time tool setup (`career-ops/`, `ai-job-search/`, CVs, LaTeX, Playwright) is documented in [SETUP.md](SETUP.md).
 
-The server checks `AGENT_PROVIDER`:
-- **Auto-detected:** If `AGENT_PROVIDER` is unset, it uses `agy` when `agy` is on `PATH` and `claude` is not; otherwise it defaults to `claude`.
-- **Force Antigravity (`agy`):**
-  1. Authenticate once: `agy login`
-  2. Check connected models: `agy models`
-  3. Start the dashboard:
-     ```bash
-     AGENT_PROVIDER=agy bun run start
-     ```
-  Optional `agy` settings file or inline JSON:
+---
+
+## AI Providers (`agy` / `claude`)
+
+[control-center/server.mjs](control-center/server.mjs) selects the CLI via `AGENT_PROVIDER`:
+
+- **Auto-detected (default):** uses `agy` when `agy` is on `PATH` and `claude` is not; otherwise defaults to `claude`.
+- **Antigravity (`agy`):**
   ```bash
-  AGENT_PROVIDER=agy AGY_SETTINGS=/path/to/settings.json bun run start
+  agy login
+  agy models
+  AGENT_PROVIDER=agy bun run start
   ```
-- **Force Claude Code (`claude`):**
-  1. Ensure `claude` is installed and signed in.
-  2. Start the dashboard:
-     ```bash
-     AGENT_PROVIDER=claude bun run start
-     ```
-
-### 3. Enable Firecrawl & Complete Tool Onboarding (Optional / First-Time)
-
-- **Firecrawl fallback (optional):** Create `.env` in the repo root:
-  ```env
-  FIRECRAWL_API_KEY=fc-your-key
-  # or for self-hosted Firecrawl:
-  # FIRECRAWL_URL=http://localhost:3002
+  Optional settings override: `AGENT_PROVIDER=agy AGY_SETTINGS=/path/to/settings.json bun run start`.
+- **Claude Code (`claude`):**
+  ```bash
+  AGENT_PROVIDER=claude bun run start
   ```
-- **Tool onboarding:** If you haven't set up your CV/profile and job boards inside `career-ops/` and `ai-job-search/` yet, follow [SETUP.md](SETUP.md) (for example, `career-ops/scan.mjs` requires `career-ops/portals.yml` from `career-ops` onboarding).
+
+The sidebar **AI model** selector queries `agy models` dynamically for `agy` or exposes `opus` / `sonnet` / `haiku` for `claude`, plus **Smart (recommended)** to pair routine steps with faster models and reviews/CVs with high-capability models.
 
 ---
 
-## Using the Dashboard
+## Providers & 3-Tier URL Scraper
 
-1. Open **http://localhost:4600**.
-2. In the sidebar, confirm **AI model** shows your connected provider (`agy` or `claude`) and pick **Smart (recommended)** or a specific connected model.
-3. **Find & scrape jobs:**
-   - Use **career-ops → Find new jobs** (`ops-scan`) or **ai-job-search → Find jobs for me** (`aio-scrape-ai`).
-   - Or open **Providers**, add any third-party job board/careers URL, click **Scrape**, and click **+ Queue** on jobs you want to add to `career-ops`.
-4. **Review & apply:**
-   - Run **Review** / **Let AI review my job list** and **Skip** anything you don't want.
-   - Click **Fill form** to fill the application and review/submit it yourself, or click **Auto-apply** on a verified job to let the agent fill and submit it automatically.
+Open the **Providers** page in the dashboard to manage job sources (saved in `control-center/providers.json`; preconfigured with Greenhouse, Lever, Ashby, LinkedIn Jobs, Naukri, and Wellfound) and scrape any careers/board URL via [lib/job-scraper.mjs](lib/job-scraper.mjs):
 
-More detail on existing pages is in [control-center/README.md](control-center/README.md).
+1. **Tier 1 — Direct HTTP / ATS JSON API:** queries Greenhouse, Lever, and Ashby JSON APIs directly or fetches HTML/JSON-LD directly (no Firecrawl).
+2. **Tier 2 — Local browser (`agent-browser`):** renders JS-heavy pages locally if Tier 1 finds no jobs or hits a JS wall.
+3. **Tier 3 — Firecrawl (`/v1/scrape`):** optional last-resort markdown scrape via [lib/firecrawl.mjs](lib/firecrawl.mjs) when configured.
+
+Click **+ Queue** on any scraped job to append it directly to `career-ops/data/pipeline.md` (with URL deduplication).
 
 ---
 
-## Privacy and Safety
+## Firecrawl Setup (Optional)
 
-- Binds to `127.0.0.1` only, with a per-install token in `control-center/.token` (`0600`) and host-header checks against DNS rebinding.
-- Personal files (`career-ops/`, `ai-job-search/`, `control-center/profile/`, `logs/`, `runs.jsonl`, `skipped.json`, `providers.json`, `backups/`, `.token`) are excluded by [.gitignore](.gitignore).
-- Text scraped from job pages is treated as untrusted data. Standard **Fill form** actions never click Submit; only the explicit **Auto-apply** (`ops-auto-apply`) action submits an application.
+Firecrawl is only used as Tier 3 fallback in the URL scraper and as an optional pre-Playwright check during `career-ops/scan.mjs --verify`. Configure it from **Providers → Firecrawl Setup** or in root `.env`:
 
-## Credits
+1. **Cloud API key:**
+   ```env
+   FIRECRAWL_API_KEY=fc-your-key
+   # optional: FIRECRAWL_URL=https://api.firecrawl.dev
+   ```
+2. **Local Self-Hosted Firecrawl (Docker Auto-setup):**
+   Click **Auto-setup Local Firecrawl (Docker)** in **Providers → Firecrawl Setup**. Requires `git`, `docker`, and `docker compose`. It clones `https://github.com/firecrawl/firecrawl.git` into `local-firecrawl/`, writes `local-firecrawl/.env` (`PORT=3002`, `HOST=0.0.0.0`, `USE_DB_AUTHENTICATION=false`), runs `docker compose up -d`, and writes `FIRECRAWL_URL=http://localhost:3002` to root `.env`.
+3. **Manual / OS + Rust + C/C++ fallback:**
+   If Docker auto-setup cannot run, use the platform commands (Linux `apt`/`dnf`/`pacman`, macOS Homebrew + Xcode CLT, Windows WSL2/PowerShell + VS Build Tools + `rustup`) in **Providers → Local Firecrawl Setup Commands** or [SETUP.md](SETUP.md).
 
-Built on top of two MIT-licensed projects (cloned locally during setup, not committed to this repo):
-- [career-ops](https://github.com/career-ops-hq/career-ops) by Santiago Fernández de Valderrama and contributors
-- [ai-job-search](https://github.com/MadsLorentzen/ai-job-search) by Mads Lorentzen
+---
+
+## Features at a Glance
+
+| Feature | How it works | Cost |
+|---|---|---|
+| **Find (`ops-scan`, `aio-scrape-ai`)** | `career-ops` scans `portals.yml` via `scan.mjs`; `ai-job-search` searches boards with AI. | Scan is free · AI search uses credits |
+| **Verify Open (`ops-scan-verify`)** | Checks posting liveness during scan via ATS APIs, optional Firecrawl, and Playwright. | Free (or Firecrawl credits if configured) |
+| **Providers & URL Scraper** | Manage providers and scrape any URL (direct → `agent-browser` → Firecrawl), then queue to `pipeline.md`. | Free (Firecrawl fallback optional) |
+| **Score & Skip** | Ranks/evaluates jobs (home region first, then remote, then abroad); **Skip** syncs across `skipped.json`, `pipeline.md`, and `seen_jobs.json`. | Review uses AI · Skip is free |
+| **Prepare (`aio-apply-ai`)** | Checks fit, asks clarifying questions in chat, and writes a tailored CV and cover letter PDF. | Uses AI |
+| **Fill form (human review)** | `ops-fill-form` / `aio-fill-form`: fills fields and uploads PDFs, stopping before Submit. | Uses AI |
+| **Auto-apply (opt-in)** | `ops-auto-apply`: after you verify a job, fills and submits automatically unless blocked by login/CAPTCHA/missing info. | Uses AI |
+| **My profile & Best CV** | Syncs facts across both tools ([control-center/profile-sync.mjs](control-center/profile-sync.mjs)) and builds a 2-page general CV ([control-center/cv-build.mjs](control-center/cv-build.mjs)) via `lualatex` + `pdftotext`. | Sync is free · Best CV uses 1 AI step |
+
+More page-by-page details are in [control-center/README.md](control-center/README.md).
+
+---
+
+## If a tool is missing (Fallbacks)
+
+- **Bun unavailable:**
+  Install Bun (`curl -fsSL https://bun.sh/install | bash` on Linux/macOS, or `powershell -ExecutionPolicy Bypass -c "irm https://bun.sh/install.ps1 | iex"` on Windows), **or** run directly with Node.js 22.13+:
+  ```bash
+  node control-center/server.mjs
+  node career-ops/scan.mjs
+  node career-ops/scan.mjs --verify
+  ```
+- **`agy` unavailable:**
+  Switch to Claude Code:
+  ```bash
+  AGENT_PROVIDER=claude bun run start
+  # or with Node:
+  AGENT_PROVIDER=claude node control-center/server.mjs
+  ```
+  Or install the [Antigravity CLI (`agy`)](https://antigravity.google/cli) and authenticate once with `agy login`.
+- **Docker unavailable for local Firecrawl:**
+  Set a Cloud `FIRECRAWL_API_KEY` in root `.env` (or in **Providers → Firecrawl Setup**), or follow the manual OS / Rust / C-libs instructions in [SETUP.md](SETUP.md). Note that **Tier 1 (direct fetch / ATS APIs) and Tier 2 (`agent-browser`) still work without Firecrawl**.
+- **`agent-browser` or `pdftotext` unavailable:**
+  - `agent-browser` (Tier 2 JS-rendered URL scraping):
+    ```bash
+    bun add -g agent-browser
+    # or: npm install -g agent-browser
+    ```
+  - `pdftotext` (Poppler, used by `cv-build.mjs` and PDF checks):
+    ```bash
+    # Debian / Ubuntu
+    sudo apt-get install -y poppler-utils
+    # Fedora / RHEL
+    sudo dnf install -y poppler-utils
+    # Arch Linux
+    sudo pacman -S --needed poppler
+    # macOS
+    brew install poppler
+    # Windows
+    winget install oschwartz10612.Poppler
+    ```
+
+---
+
+## Privacy & Safety
+
+- Server binds to `127.0.0.1` only, checks `Host` headers against DNS rebinding, and uses a per-install token in `control-center/.token` (`0600`).
+- Personal data (`career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, `control-center/profile/`, `logs/`, `runs.jsonl`, `skipped.json`, `providers.json`, `backups/`, `cvbuild/`, `.token`) is excluded by [.gitignore](.gitignore).
 
 ## License
 

@@ -12,6 +12,7 @@ import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
+import { LOCAL_FIRECRAWL_DIR, detectPrereqs, getFirecrawlStatus, saveFirecrawlEnv, testFirecrawlConnection, writeLocalFirecrawlEnv } from "../lib/firecrawl.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -19,6 +20,24 @@ const REPOS = {
   aio: { name: "ai-job-search", dir: path.join(ROOT, "ai-job-search") },
   ops: { name: "career-ops", dir: path.join(ROOT, "career-ops") },
 };
+const opsSections = await import(pathToFileURL(path.join(REPOS.ops.dir, "lib/pipeline-sections.mjs")).href).catch(() => ({
+  sectionKind: (l) => (/^##\s+pending\s*$/i.test(l) ? "pending" : /^##\s+processed\s*$/i.test(l) ? "processed" : null),
+  processedHeadingFor: () => "## Processed",
+}));
+const TRACKER_ALIASES = (() => {
+  const fallback = {
+    "#": "num", num: "num", date: "date", fecha: "date", company: "company", empresa: "company",
+    role: "role", puesto: "role", location: "location", score: "score", status: "status", estado: "status",
+    pdf: "pdf", report: "report", "apply link": "applylink", apply: "applylink", notes: "notes", notas: "notes",
+    url: "url", enlace: "url",
+  };
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(REPOS.ops.dir, "tracker-aliases.json"), "utf8"));
+    return { ...fallback, ...raw };
+  } catch {
+    return fallback;
+  }
+})();
 const PORT = Number(process.env.CC_PORT || 4600);
 const HOST = "127.0.0.1";
 // Kept across restarts (owner-only file) so open tabs keep working when the server is restarted.
@@ -88,6 +107,8 @@ const ACTIONS = [
   { id: "aio-best-cv", repo: "aio", stage: "apply", icon: "file", label: "Build my best CV", kind: "cvbuild",
     desc: "Claude writes your strongest general 2-page CV from your current profile (including what you've added here) in one step; the dashboard compiles it to PDF and checks it. Updates it in place if it already exists." },
   { id: "aio-upskill-ai", model: "sonnet", repo: "aio", stage: "outcome", icon: "spark", label: "What skills should I learn?", kind: "claude", prompt: "/upskill", desc: "Claude compares your profile with the jobs you want and builds a learning plan." },
+  // Firecrawl — local Docker setup
+  { id: "firecrawl-local-setup", repo: "root", stage: "setup", icon: "globe", label: "Auto-setup Local Firecrawl (Docker)", kind: "cmd", desc: "Clones Firecrawl into local-firecrawl/, writes .env, runs docker compose up -d, and sets FIRECRAWL_URL=http://localhost:3002." },
 ];
 // Self-test conversation (only with CC_SELFTEST=1): cheap model, no tools, checks the chat round-trip.
 if (process.env.CC_SELFTEST) ACTIONS.push({ id: "selftest", repo: "ops", stage: "setup", icon: "spark", label: "Self-test", kind: "claude", model: process.env.CC_SELFTEST_MODEL || "haiku",
@@ -144,7 +165,7 @@ function discoverConnectedModels(force = false) {
   }
   if (connectedModelsPending && !force) return connectedModelsPending;
   connectedModelsPending = new Promise((resolve) => {
-    execFile("agy", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+    execFile("agy", ["models"], { timeout: 45000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
       const parsed = parseAgyModelsOutput(stdout || "");
       if (parsed.length) connectedModelsCache = parsed;
       connectedModelsPending = null;
@@ -250,7 +271,17 @@ function renderAgentEvent(job, obj) {
     if (obj.permission_denials?.length) emit(job, `${obj.permission_denials.length} action(s) were blocked by the permission setting: ${[...new Set(obj.permission_denials.map((d) => d.tool_name))].join(", ")}`, "err");
     if ((obj.status && obj.status !== "SUCCESS") || obj.is_error) {
       job.agentFailed = true;
+      clearTimeout(job.idleTimer);
       emit(job, obj.error || obj.result || `Agent finished with status ${obj.status || "error"}`, "err");
+      if (job.status !== "stopping") {
+        job.status = "failed";
+        notify(job, "state");
+      }
+      const proc = job.proc;
+      if (proc) {
+        proc.stdin?.end();
+        setTimeout(() => { if (job.proc === proc) stopPid(proc.pid); }, 5000).unref();
+      }
       return;
     }
     // The conversation stays open: hand the turn to the candidate.
@@ -291,12 +322,15 @@ function pickModel(action, pref) {
     if (exact) return exact.id;
     if (AGENT_PROVIDER !== "agy" && ["opus", "sonnet", "haiku"].includes(pref)) return pref;
   }
-  if (AGENT_PROVIDER === "agy" && models.length) {
-    const wantFast = pref === "sonnet" || (!pref || pref === "smart") && (action.model === "sonnet" || action.model === "haiku");
-    if (wantFast) {
-      return (models.find((m) => /medium|low|flash|mini|lite/i.test(m.id)) || models[0]).id;
+  if (AGENT_PROVIDER === "agy") {
+    if (models.length) {
+      const wantFast = pref === "sonnet" || (!pref || pref === "smart") && (action.model === "sonnet" || action.model === "haiku");
+      if (wantFast) {
+        return (models.find((m) => /medium|low|flash|mini|lite/i.test(m.id)) || models[0]).id;
+      }
+      return (models.find((m) => /high(?!.*x)|pro|max/i.test(m.id)) || models[0]).id;
     }
-    return (models.find((m) => /high(?!.*x)|pro|max/i.test(m.id)) || models[0]).id;
+    return null;
   }
   if (pref === "opus") return "opus";
   if (pref === "sonnet") return "sonnet";
@@ -333,7 +367,7 @@ function sendMessage(job, text) {
 
 // Spawns (or re-spawns) the process behind a job and wires its output into the job's feed.
 function runProcess(job, argv, firstMessage) {
-  const repo = REPOS[job.repo];
+  const repo = REPOS[job.repo] || { name: "workspace", dir: ROOT };
   const bin = argv[0];
   if (job.kind === "claude" && !onPath(bin)) {
     emit(job, `${bin} is not installed or not on PATH (AGENT_PROVIDER=${AGENT_PROVIDER})`, "err");
@@ -397,13 +431,14 @@ function runProcess(job, argv, firstMessage) {
 }
 
 function startJob(action, { input, permissionMode, modelPref }) {
-  const repo = REPOS[action.repo];
+  const repo = REPOS[action.repo] || { name: "workspace", dir: ROOT };
   const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : "auto";
   const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
   const rawPrompt = action.kind === "claude" ? (input ? `${action.prompt} ${input}` : action.prompt) : null;
-  const prompt = rawPrompt && AGENT_PROVIDER === "agy" ? `${agentNote(action)}\n\nTask: ${rawPrompt}` : rawPrompt;
+  const prompt = rawPrompt && AGENT_PROVIDER === "agy" ? `${rawPrompt}\n\n${agentNote(action)}` : rawPrompt;
   const prefs = modelPrefsList();
-  const model = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
+  const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
+  const model = AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
   const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
@@ -412,11 +447,113 @@ function startJob(action, { input, permissionMode, modelPref }) {
     logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }),
   };
   jobs.set(id, job);
+  if (action.id === "firecrawl-local-setup") { runFirecrawlLocalSetup(job); return job; }
   if (action.kind === "cvbuild") { runCvBuild(job, model); return job; }
   if (action.kind === "cmd") emit(job, `$ ${argv.join(" ")}   (in ${repo.name})`, "sys");
-  else emit(job, prompt, "you");
+  else emit(job, rawPrompt, "you");
   runProcess(job, argv, prompt);
   return job;
+}
+
+function runSetupStep(job, bin, args, cwd) {
+  return new Promise((resolve, reject) => {
+    if (job.status === "stopping") return reject(new Error("Stopped by user"));
+    emit(job, `$ ${bin} ${args.join(" ")}   (in ${path.relative(ROOT, cwd) || "."})`, "sys");
+    const proc = spawn(bin, args, {
+      cwd,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
+    });
+    job.proc = proc;
+    job.pid = proc.pid;
+
+    const pipeLines = (stream) => {
+      let buf = "";
+      stream.on("data", (d) => {
+        buf += d.toString();
+        let idx;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx).replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
+          buf = buf.slice(idx + 1);
+          if (line.trim()) emit(job, line, "out");
+        }
+      });
+      stream.on("end", () => {
+        const rem = buf.replace(/\x1b\[[0-9;]*m/g, "").trim();
+        if (rem) emit(job, rem, "out");
+      });
+    };
+    pipeLines(proc.stdout);
+    pipeLines(proc.stderr);
+
+    proc.on("error", (err) => {
+      if (job.proc === proc) job.proc = null;
+      reject(err);
+    });
+    proc.on("close", (code, signal) => {
+      if (job.proc === proc) job.proc = null;
+      if (job.status === "stopping") return reject(new Error("Stopped by user"));
+      if (code === 0) return resolve();
+      reject(new Error(`${bin} ${args[0] || ""} exited with ${code ?? signal}`));
+    });
+  });
+}
+
+async function runFirecrawlLocalSetup(job) {
+  const finish = (status, code, msg, kind = "sys") => {
+    if (msg) emit(job, msg, kind);
+    job.exitCode = code;
+    job.endedAt = Date.now();
+    job.status = status;
+    job.proc = null;
+    emit(job, `exit ${code} · ${job.status}`, "sys");
+    saveHistory(job);
+    notify(job, "end");
+  };
+
+  try {
+    emit(job, "Checking prerequisites: git, docker, docker compose…", "sys");
+    const prereqs = await detectPrereqs();
+    const missing = [];
+    if (!prereqs.git) missing.push("git");
+    if (!prereqs.docker) missing.push("docker");
+    if (!prereqs.compose) missing.push("docker compose");
+
+    if (missing.length) {
+      emit(job, `Missing required tools for Docker auto-setup: ${missing.join(", ")}`, "err");
+      emit(job, "Install Docker + Docker Compose (and git), or follow the manual OS/Rust/C-libs setup commands in Providers → Local Firecrawl Setup Commands (Linux, macOS, Windows) or SETUP.md.", "err");
+      emit(job, "Native builds also require Rust (rustup, cargo) and C/C++ build libraries (build-essential, pkg-config, libssl-dev, clang, cmake, libpq-dev on Linux; Xcode CLT + brew openssl@3/pkg-config/cmake on macOS; VS C++ Build Tools + OpenSSL on Windows).", "sys");
+      return finish("failed", 1);
+    }
+
+    if (fs.existsSync(path.join(LOCAL_FIRECRAWL_DIR, ".git"))) {
+      await runSetupStep(job, "git", ["pull", "--ff-only"], LOCAL_FIRECRAWL_DIR);
+    } else if (fs.existsSync(LOCAL_FIRECRAWL_DIR) && fs.readdirSync(LOCAL_FIRECRAWL_DIR).length > 0) {
+      return finish("failed", 1, "local-firecrawl/ exists and is not a git repository. Remove or rename it, then retry.", "err");
+    } else {
+      await runSetupStep(job, "git", ["clone", "https://github.com/firecrawl/firecrawl.git", "local-firecrawl"], ROOT);
+    }
+
+    const localEnvPath = writeLocalFirecrawlEnv();
+    emit(job, `Wrote ${path.relative(ROOT, localEnvPath)} (PORT=3002, HOST=0.0.0.0, USE_DB_AUTHENTICATION=false)`, "sys");
+
+    const composeV2 = await new Promise((resolve) => {
+      execFile("docker", ["compose", "version"], { timeout: 2500 }, (err) => resolve(!err));
+    });
+    if (composeV2) {
+      await runSetupStep(job, "docker", ["compose", "up", "-d"], LOCAL_FIRECRAWL_DIR);
+    } else {
+      await runSetupStep(job, "docker-compose", ["up", "-d"], LOCAL_FIRECRAWL_DIR);
+    }
+
+    saveFirecrawlEnv({ url: "http://localhost:3002" });
+    emit(job, "Saved FIRECRAWL_URL=http://localhost:3002 in root .env and updated running server config.", "sys");
+    return finish("ok", 0, "✓ Local Firecrawl is starting at http://localhost:3002. Click 'Test connection' in Providers to verify readiness.");
+  } catch (err) {
+    if (job.status === "stopping") return finish("stopped", 1, "Local Firecrawl setup stopped.", "sys");
+    return finish("failed", 1, `Local Firecrawl setup failed: ${err?.message || String(err)}`, "err");
+  }
 }
 
 // ---------- Cheap best-CV build ----------
@@ -440,17 +577,31 @@ function runCvBuild(job, model) {
   }
   job.argv = AGENT_PROVIDER === "agy" ? argv : argv.slice(0, -2).concat(["--system-prompt", "(CV writer)"]);
   const proc = spawn(argv[0], argv.slice(1), { cwd: CV_DIR, detached: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" } });
+  proc.stdin.on("error", () => {});
   proc.on("error", (e) => {
     emit(job, `failed to start: ${e.message}`, "err");
     job.status = "failed"; job.endedAt = Date.now(); job.proc = null; saveHistory(job); notify(job, "end");
   });
   job.proc = proc; job.pid = proc.pid; job.status = "running";
-  const send = (text) => proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n");
+  const send = (t) => {
+    if (job.status === "stopping" || proc.stdin.destroyed || !proc.stdin.writable) return;
+    proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: t } }) + "\n");
+  };
   let replies = 0, fixes = 0, text = "";
   emit(job, `Agent (${AGENT_PROVIDER}) is writing your CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
   send(AGENT_PROVIDER === "agy" ? `${CV_SYSTEM}\n\n${cvFirstMessage(inp)}` : cvFirstMessage(inp));
-  const finish = (ok, msg) => { job.buildOk = ok; emit(job, msg, ok ? "sys" : "err"); proc.stdin.end(); };
+  const finish = (ok, msg) => {
+    job.buildOk = ok;
+    if (msg) emit(job, msg, ok ? "sys" : "err");
+    if (!ok && job.status !== "stopping" && job.status !== "stopped") {
+      job.status = "failed";
+      notify(job, "state");
+    }
+    proc.stdin.end();
+    setTimeout(() => { if (job.proc === proc) stopPid(proc.pid); }, 5000).unref();
+  };
   async function onReply() {
+    if (job.status === "stopping" || job.status === "stopped") return;
     replies++;
     const reply = text; text = "";
     const tex = extractLatex(reply);
@@ -460,12 +611,15 @@ function runCvBuild(job, model) {
       if (replies < 3) { emit(job, "The reply had no complete LaTeX file — asking once more…", "sys"); return send("Reply with the complete .tex file in one ```latex code block."); }
       return finish(false, "Claude didn't return a complete CV file. Your previous CV (if any) is unchanged.");
     }
+    if (job.status === "stopping" || job.status === "stopped") return;
     emit(job, `Compiling the PDF and checking it (free)…`, "sys");
     const r = await compileAndCheck(aio, tex, inp);
+    if (job.status === "stopping" || job.status === "stopped") return;
     if (r.ok) {
       emit(job, `✓ Compiled: ${r.pages} pages (page 2 ${r.fill}% as full as page 1) · ✓ ATS check passed (text readable${inp.email ? ", email and phone found" : ""}, plain-hyphen dates)`, "sys");
       return finish(true, "Your CV is ready — download it from My profile → Your best CV.");
     }
+    if (r.stage === "pdftotext") return finish(false, r.problem);
     if (fixes < 2) { fixes++; emit(job, `Check failed (${r.stage}) — asking Claude for a fix (${fixes}/2)…`, "sys"); return send(`${r.problem}\n\nReply with the complete corrected .tex file in one \`\`\`latex code block.`); }
     finish(false, `Couldn't get a CV that passes the checks (${r.stage}). Your previous CV is unchanged. Last problem: ${r.problem.slice(0, 300)}`);
   }
@@ -478,7 +632,14 @@ function runCvBuild(job, model) {
       const sid = o.conversation_id || o.session_id;
       if (sid) job.sessionId = sid;
       if (o.type === "assistant") for (const c of o.message?.content || []) if (c.type === "text") text += c.text;
-      if (o.type === "result") { job.costUsd = o.total_cost_usd; onReply().catch((e) => finish(false, `Build error: ${e.message}`)); }
+      if (o.type === "result") {
+        job.costUsd = o.total_cost_usd ?? job.costUsd;
+        if ((o.status && o.status !== "SUCCESS") || o.is_error) {
+          finish(false, o.error || o.result || `Agent finished with status ${o.status || "error"}`);
+          continue;
+        }
+        onReply().catch((e) => finish(false, `Build error: ${e.message}`));
+      }
     }
   });
   proc.stderr.on("data", (d) => d.toString().split("\n").filter((l) => l.trim()).forEach((l) => emit(job, l, "err")));
@@ -518,7 +679,10 @@ function replyToJob(job, text) {
   const action = ACTIONS.find((a) => a.id === job.actionId) || {};
   job.costBase = job.costUsd || 0;
   emit(job, text, "you");
-  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, job.model && job.model !== "default" ? job.model : null), text);
+  const resumeModel = job.model && job.model !== "default" && !(AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(job.model)) ? job.model : null;
+  if (!resumeModel && job.model && job.model !== "default") job.model = "default";
+  const resumedPrompt = AGENT_PROVIDER === "agy" ? `${text}\n\n${agentNote(action)}` : text;
+  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel), resumedPrompt);
   notify(job, "state");
 }
 
@@ -581,19 +745,29 @@ function splitMdRow(line) {
 function mdTableRows(txt) {
   if (!txt) return [];
   const lines = txt.replace(/\r\n/g, "\n").split("\n");
-  const start = lines.findIndex((l) => l.trim().startsWith("|"));
-  if (start < 0) return [];
-  const tableLines = [];
-  for (let i = start; i < lines.length; i++) {
-    const t = lines[i].trim();
-    if (!t.startsWith("|")) break;
-    tableLines.push(t);
+  const tables = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].trim().startsWith("|")) continue;
+    const block = [];
+    while (i < lines.length && lines[i].trim().startsWith("|")) { block.push(lines[i].trim()); i++; }
+    if (block.length >= 3 && /^\|(?:\s*:?-{2,}:?\s*\|)+\s*$/.test(block[1])) {
+      const rawHead = splitMdRow(block[0]).map((s) => s.toLowerCase());
+      const canonHead = rawHead.map((k) => TRACKER_ALIASES[k] || k);
+      tables.push({ rawHead, canonHead, body: block.slice(2) });
+    }
   }
-  if (tableLines.length < 3) return [];
-  const head = splitMdRow(tableLines[0]).map((s) => s.toLowerCase());
-  return tableLines.slice(2).map((l) => {
+  if (!tables.length) return [];
+  const picked = tables.find((t) => t.canonHead.includes("company") && (t.canonHead.includes("role") || t.canonHead.includes("status"))) || tables[0];
+  return picked.body.map((l) => {
     const vals = splitMdRow(l);
-    return Object.fromEntries(head.map((k, i) => [k, vals[i] || ""]));
+    const row = {};
+    picked.canonHead.forEach((canon, idx) => {
+      const v = vals[idx] || "";
+      row[canon] = v;
+      const raw = picked.rawHead[idx];
+      if (raw && !(raw in row)) row[raw] = v;
+    });
+    return row;
   });
 }
 
@@ -613,10 +787,12 @@ function parseCsv(txt) {
   return body.filter((r) => r.some((v) => v.trim())).map((r) => Object.fromEntries(h.map((k, i) => [k, r[i] || ""])));
 }
 
-// Where a job is, relative to the candidate (India-based): India first, then remote, then abroad.
+// Where a job is, relative to the candidate (India-based): India first, then global remote, then abroad.
 const INDIA_RE = /\b(india|bengaluru|bangalore|pune|hyderabad|gurugram|gurgaon|noida|mumbai|chennai|delhi|ncr|kolkata|ahmedabad|jaipur|udaipur|kochi|coimbatore|chandigarh|indore|trivandrum|thiruvananthapuram)\b/i;
-const region = (loc = "") => (INDIA_RE.test(loc) ? "india" : /remote|anywhere|worldwide/i.test(loc) ? "remote" : "abroad");
+const GEO_LOCKED_RE = /\b(us|usa|u\.s\.|u\.s\.a\.|united states|north america|americas|latam|canada|uk|u\.k\.|united kingdom|england|london|eu|europe|emea|dach|nordics|anz|australia|sydney|melbourne|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|ireland|dublin|poland|portugal|italy|sweden|denmark|norway|finland|switzerland|zurich|austria|belgium|singapore|japan|tokyo|korea|china|brazil|mexico|argentina|colombia|israel|tel aviv|uae|dubai|south africa|new zealand|est|pst|cst|mst|cet|cest|bst|aest|us timezones?)\b/i;
+const region = (loc = "") => (INDIA_RE.test(loc) ? "india" : (/\b(remote|anywhere|worldwide)\b/i.test(loc) && !GEO_LOCKED_RE.test(loc)) ? "remote" : "abroad");
 const REGION_ORDER = { india: 0, remote: 1, abroad: 2 };
+const PIPE_META_RE = /^(?:posted|trust|yrs|note|rank|score):\s*/i;
 
 let histCache = { m: null, v: null };
 function scanHistoryStats(p) {
@@ -651,13 +827,17 @@ function splitPipeFields(line) {
 
 function pendingLinesFromPipeline(pipe) {
   const lines = String(pipe || "").replace(/\r\n/g, "\n").split("\n");
-  const pIdx = lines.findIndex((l) => /^##\s+pending\s*$/i.test(l.trim()));
-  const start = pIdx >= 0 ? pIdx + 1 : 0;
+  const hasPendingHeading = lines.some((l) => opsSections.sectionKind(l) === "pending");
+  let section = hasPendingHeading ? null : "pending";
   const out = [];
-  for (let i = start; i < lines.length; i++) {
-    const l = lines[i];
-    if (pIdx >= 0 && /^#{1,2}[ \t]/.test(l)) break;
-    if (l.startsWith("- [ ] ")) out.push(l);
+  for (const l of lines) {
+    const h = /^(#+)[ \t]/.exec(l);
+    if (h) {
+      if (h[1].length === 1) section = null;
+      else if (h[1].length === 2) section = opsSections.sectionKind(l);
+      continue;
+    }
+    if (section === "pending" && /^\s*- \[ \] /.test(l)) out.push(l.trimStart());
   }
   return out;
 }
@@ -669,23 +849,24 @@ function opsState() {
   const openLines = pendingLinesFromPipeline(pipe).filter((l) => !isSkipped(skips, splitPipeFields(l)[0]));
   const pending = openLines.length;
   const processed = (pipe.match(/^- \[x\]/gim) || []).length;
-  const pendingItems = openLines.slice(0, 500).map((l) => {
-    const [url, company, role, location] = splitPipeFields(l);
-    const posted = (l.match(/posted: (\d{4}-\d{2}-\d{2})/) || [])[1] || null;
+  const mappedPending = openLines.map((l) => {
+    const parts = splitPipeFields(l);
+    const url = parts[0] || "";
+    const company = parts[1] || "Unknown";
+    const role = parts[2] || "";
+    const location = parts.slice(3).find((c) => c && !PIPE_META_RE.test(c)) || "";
+    const posted = (l.match(/posted:\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
     return { url, company, role, location, posted, region: region(location) };
   }).sort((a, b) => REGION_ORDER[a.region] - REGION_ORDER[b.region] || (b.posted || "").localeCompare(a.posted || ""));
-  const allPending = openLines.map((l) => {
-    const parts = splitPipeFields(l);
-    return { company: parts[1] || "Unknown", posted: (l.match(/posted: (\d{4}-\d{2}-\d{2})/) || [])[1] || null, remote: /remote/i.test(parts[3] || "") };
-  });
+  const pendingItems = mappedPending.slice(0, 500);
   const today = Date.now();
   const fresh = { "This week": 0, "1–2 weeks": 0, "2–4 weeks": 0, "Older": 0, "Unknown": 0 };
-  for (const j of allPending) {
+  for (const j of mappedPending) {
     if (!j.posted) { fresh.Unknown++; continue; }
-    const d = (today - Date.parse(j.posted)) / 864e5;
-    fresh[d <= 7 ? "This week" : d <= 14 ? "1–2 weeks" : d <= 28 ? "2–4 weeks" : "Older"]++;
+    const diff = (today - Date.parse(j.posted)) / 864e5;
+    fresh[diff <= 7 ? "This week" : diff <= 14 ? "1–2 weeks" : diff <= 28 ? "2–4 weeks" : "Older"]++;
   }
-  const byCompany = Object.entries(countBy(allPending.map((j) => j.company))).sort((a, b) => b[1] - a[1]);
+  const byCompany = Object.entries(countBy(mappedPending.map((j) => j.company))).sort((a, b) => b[1] - a[1]);
   const hist = scanHistoryStats(path.join(d, "data/scan-history.tsv"));
   const runs = tsv(path.join(d, "data/scan-runs.tsv"));
   const live = tsv(path.join(d, "data/liveness-checks.tsv"));
@@ -701,16 +882,16 @@ function opsState() {
       lastAt: runs.at(-1)?.timestamp || null,
     },
     pipeline: { pending, processed, items: pendingItems, updatedAt: mtime(path.join(d, "data/pipeline.md")),
-      fresh, remote: allPending.filter((j) => j.remote).length,
+      fresh, remote: mappedPending.filter((j) => /\bremote\b/i.test(j.location)).length,
       topCompanies: byCompany.slice(0, 8), companies: byCompany.length,
-      byRegion: countBy(pendingItems.map((i) => i.region)) },
+      byRegion: countBy(mappedPending.map((i) => i.region)) },
     history: hist,
     liveness: { checked: live.length, byResult: countBy(live.map((l) => l.result)) },
     reports: { count: countFiles(path.join(d, "reports"), /\.md$/) },
     tracker: {
       total: apps.length, byStatus: countBy(apps.map((a) => a.status)), recent: apps.slice(-8).reverse(),
       rows: apps.map((a) => ({
-        source: "ops", num: a["#"], date: a.date, company: a.company, role: a.role, score: a.score, status: a.status,
+        source: "ops", num: a.num || a["#"], date: a.date, company: a.company, role: a.role, score: a.score, status: a.status,
         pdf: /✅/.test(a.pdf || ""), notes: a.notes,
         report: ((a.report || "").match(/(?:data\/)?reports\/(\d{3}-[\w.-]+\.md)/) || [])[1] || null,
       })).reverse(),
@@ -722,9 +903,60 @@ function opsState() {
 // Same identity rule as ai-job-search's rank_state.norm: ignore case and separators, keep letters,
 // digits, combining marks and "+"/"#" ("C++" ≠ "C").
 const norm = (t) => (String(t ?? "").normalize("NFC").toLowerCase().match(/[\p{L}\p{N}\p{M}+#]/gu) || []).join("");
-const APPLIED_RE = /applied|interview|offer|reject|respond|hired|accept|withdraw|discard|closed|skip/i;
-// Same posting regardless of tracking parameters, "www." or a trailing slash.
-const normUrl = (u) => String(u || "").trim().toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+const APPLIED_RE = /applied|assessment|interview|offer|reject|respond|hired|accept|withdraw|discard|closed|skip|aplicad[oa]|enviada|respondido|entrevista|oferta|rechazad[oa]|descartad[oa]|contratad[oa]/i;
+// Same posting regardless of tracking parameters, "www." or a trailing slash; keep job-identifying query params and hash routes.
+const TRACKING_PARAM_RE = /^(?:utm_.*|ref|src|source|fbclid|gclid|mc_.*|gh_src|lever-origin|trk|trackingid|igshid|_hsenc|_hsmi|msclkid|gbraid|wbraid|yclid|ttclid|twclid|li_fat_id|mkt_tok|_ga|_gl)$/i;
+const HASH_ROUTE_RE = /^#!?(?:\/|detail\/)/i;
+function normUrl(u) {
+  const raw = String(u || "").trim();
+  if (!raw) return "";
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    try {
+      if (/^[a-z0-9.-]+\.[a-z]{2,}(?:[/:?#]|$)/i.test(raw)) parsed = new URL(`https://${raw}`);
+    } catch {}
+  }
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return raw.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/+$/, "");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "") + (parsed.port ? `:${parsed.port}` : "");
+  const pathname = parsed.pathname.toLowerCase().replace(/\/+$/, "");
+  const kept = [];
+  for (const [k, v] of parsed.searchParams.entries()) {
+    if (TRACKING_PARAM_RE.test(k)) continue;
+    kept.push([k.toLowerCase(), v.toLowerCase()]);
+  }
+  kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+  const qs = kept.length ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}` : "";
+  let hash = "";
+  if (parsed.hash && HASH_ROUTE_RE.test(parsed.hash)) {
+    const [hPathRaw, hQueryRaw] = parsed.hash.split("?");
+    const hPath = hPathRaw.toLowerCase().replace(/\/+$/, "");
+    let hQs = "";
+    if (hQueryRaw) {
+      const hp = [];
+      for (const [k, v] of new URLSearchParams(hQueryRaw).entries()) {
+        if (TRACKING_PARAM_RE.test(k)) continue;
+        hp.push([k.toLowerCase(), v.toLowerCase()]);
+      }
+      hp.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+      if (hp.length) hQs = `?${hp.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`;
+    }
+    hash = `${hPath}${hQs}`;
+  }
+  return `${host}${pathname}${qs}${hash}`;
+}
+function extractUrls(line) {
+  const unwrapped = String(line || "").replace(/~~/g, "");
+  const out = [];
+  for (const m of unwrapped.matchAll(/\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s|<>]+)/gi)) {
+    const raw = m[1] || m[2];
+    if (raw) out.push(raw.replace(/[,.;\]>]+$/, ""));
+  }
+  return out;
+}
 // Jobs you skipped in the dashboard. Kept here, not in the tools' own files, so a running Claude job can't clash with it.
 const SKIP_FILE = path.join(HERE, "skipped.json");
 function loadSkips() { try { const s = JSON.parse(fs.readFileSync(SKIP_FILE, "utf8")); return s && typeof s === "object" ? s : {}; } catch { return {}; } }
@@ -751,25 +983,26 @@ function replaceIfUnchanged(file, before, after, tag) {
   fs.renameSync(tmp, file);
   return true;
 }
+let skipSyncQueue = Promise.resolve();
 function syncSkips() {
-  try { syncAioSkips(); } catch (e) { console.error("skip sync (ai-job-search):", e.message); }
-  syncOpsSkips().catch((e) => console.error("skip sync (career-ops):", e.message));
+  skipSyncQueue = skipSyncQueue.then(async () => {
+    try { syncAioSkips(); } catch (e) { console.error("skip sync (ai-job-search):", e.message); }
+    try { await syncOpsSkips(); } catch (e) { console.error("skip sync (career-ops):", e.message); }
+  });
+  return skipSyncQueue;
 }
 
 // career-ops' own way to skip: the line moves from Pending to Processed as "- [x] … | SKIP (reason)" —
 // the same shape as a job you declined in a chat. Its scanner never re-adds a URL that is in the file,
 // and its pipeline only reads "- [ ]" lines. "Bring back" moves the original line back to Pending.
 const OPS_MARK = " | SKIP (skipped by candidate in the dashboard";
-let opsSections = null;
 async function syncOpsSkips() {
   const skips = loadSkips();
   if (!Object.keys(skips).length) return;
-  opsSections ||= await import(pathToFileURL(path.join(REPOS.ops.dir, "lib/pipeline-sections.mjs")).href).catch(() => ({
-    sectionKind: (l) => (/^##\s+pending\s*$/i.test(l) ? "pending" : /^##\s+processed\s*$/i.test(l) ? "processed" : null),
-    processedHeadingFor: () => "## Processed" }));
   const file = path.join(REPOS.ops.dir, "data/pipeline.md");
   let txt; try { txt = fs.readFileSync(file, "utf8"); } catch { return; }
-  const lines = txt.split("\n");
+  const eol = txt.includes("\r\n") ? "\r\n" : "\n";
+  const lines = txt.replace(/\r\n/g, "\n").split("\n");
   const urlOf = (l) => normUrl((l.slice(6).split(" | ")[0] || "").trim());
   const today = new Date().toISOString().slice(0, 10);
   let changed = false, skipsChanged = false;
@@ -782,7 +1015,7 @@ async function syncOpsSkips() {
         let at = p < 0 ? lines.length : lines.findIndex((l, j) => j > p && /^#{1,2}[ \t]/.test(l));
         if (at < 0) at = lines.length;
         while (at > p + 1 && lines[at - 1].trim() === "") at--; // after the last pending entry
-        lines.splice(at, 0, sk.opsLine);
+        lines.splice(at, 0, sk.opsLine.replace(/\r$/, ""));
         changed = true;
       }
       delete sk.opsLine; skipsChanged = true;
@@ -790,6 +1023,7 @@ async function syncOpsSkips() {
       const i = lines.findIndex((l) => l.startsWith("- [ ] ") && urlOf(l) === u);
       if (i < 0) continue;
       const [orig] = lines.splice(i, 1);
+      const cleanOrig = orig.replace(/\r$/, "");
       let h = lines.findIndex((l) => opsSections.sectionKind(l) === "processed");
       if (h < 0) {
         const p = lines.findIndex((l) => opsSections.sectionKind(l) === "pending");
@@ -797,11 +1031,11 @@ async function syncOpsSkips() {
         lines.push("", p >= 0 ? opsSections.processedHeadingFor(lines[p]) : "## Processed");
         h = lines.length - 1;
       }
-      lines.splice(h + 1, 0, "- [x] " + orig.slice(6) + OPS_MARK + " " + today + ")");
-      sk.opsLine = orig; changed = skipsChanged = true;
+      lines.splice(h + 1, 0, "- [x] " + cleanOrig.slice(6) + OPS_MARK + " " + today + ")");
+      sk.opsLine = cleanOrig; changed = skipsChanged = true;
     }
   }
-  if (changed && !replaceIfUnchanged(file, txt, lines.join("\n"), "pipeline")) return; // changed under us: retry later
+  if (changed && !replaceIfUnchanged(file, txt, lines.join(eol), "pipeline")) return; // changed under us: retry later
   if (skipsChanged) { const fresh = loadSkips(); for (const [u, sk] of Object.entries(skips)) if (fresh[u]) { if (sk.opsLine) fresh[u].opsLine = sk.opsLine; else delete fresh[u].opsLine; } dropFinished(fresh); saveSkips(fresh); }
 }
 
@@ -848,24 +1082,36 @@ function aioState() {
   const seenList = Object.values(seen && typeof seen === "object" ? seen : {}).filter((e) => e && typeof e === "object");
   const trackerTxt = read(path.join(d, "job_search_tracker.csv"));
   const tracker = trackerTxt ? parseCsv(trackerTxt) : [];
-  // Tracker status per company+role, from both tools, so the shortlist can drop jobs you've applied to.
-  // ai-job-search's own rule (rank_state.py): any company+role already in its tracker is out of the shortlist,
-  // whatever the status. Also matched by the posting link, since the tracker role is often renamed.
-  const tracked = new Map(), trackedUrl = new Map();
+  // Tracker status per company+role & URL, keeping ai-job-search tracker vs career-ops tracker distinct.
+  const aioTrackedMap = new Map(), aioTrackedUrl = new Map();
   for (const r of tracker) {
-    tracked.set(`${norm(r.company)}|${norm(r.role)}`, r.status || "tracked");
-    for (const u of String(r.source || "").match(/https?:\/\/\S+/g) || []) trackedUrl.set(normUrl(u), r.status || "tracked");
+    const st = r.status || "tracked";
+    aioTrackedMap.set(`${norm(r.company)}|${norm(r.role)}`, st);
+    for (const u of extractUrls(r.source || "")) aioTrackedUrl.set(normUrl(u), st);
   }
+  const opsTrackedMap = new Map(), opsTrackedUrl = new Map();
   for (const r of mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")))) {
+    const st = r.status || "tracked";
     const k = `${norm(r.company)}|${norm(r.role)}`;
-    if (!tracked.has(k) || APPLIED_RE.test(r.status || "")) tracked.set(k, r.status || "tracked");
+    if (!opsTrackedMap.has(k) || APPLIED_RE.test(st)) opsTrackedMap.set(k, st);
+    for (const u of extractUrls([r.url, r.applylink, r.notes].filter(Boolean).join(" "))) {
+      const uk = normUrl(u);
+      if (uk && (!opsTrackedUrl.has(uk) || APPLIED_RE.test(st))) opsTrackedUrl.set(uk, st);
+    }
   }
-  const trackStatus = (e) => tracked.get(`${norm(e.company)}|${norm(e.title)}`) || (e.url && trackedUrl.get(normUrl(e.url))) || null;
-  const aioTracked = new Set([...tracker.map((r) => `${norm(r.company)}|${norm(r.role)}`)]);
-  const inAioTracker = (e) => aioTracked.has(`${norm(e.company)}|${norm(e.title)}`) || (e.url && trackedUrl.has(normUrl(e.url)));
+  const aioTrackStatus = (e) => aioTrackedMap.get(`${norm(e.company)}|${norm(e.title)}`) || (e.url && aioTrackedUrl.get(normUrl(e.url))) || null;
+  const opsTrackStatus = (e) => opsTrackedMap.get(`${norm(e.company)}|${norm(e.title)}`) || (e.url && opsTrackedUrl.get(normUrl(e.url))) || null;
+  const inAioTracker = (e) => aioTrackStatus(e) != null;
+  const trackStatus = (e) => {
+    const aioSt = aioTrackStatus(e), opsSt = opsTrackStatus(e);
+    if (opsSt && APPLIED_RE.test(opsSt)) return opsSt;
+    return aioSt || opsSt;
+  };
+  const isApplied = (e) => inAioTracker(e) || (APPLIED_RE.test(opsTrackStatus(e) || "") && !/^(?:skip|no[_ ]aplicar)/i.test((opsTrackStatus(e) || "").trim()));
+  const isVetoed = (e) => (e.location_verdict ? e.location_verdict === "FAIL" : e.location === "FAIL") || e.language_gate === "FAIL";
   // Off the shortlist: skipped/expired postings, anything in ai-job-search's tracker, and anything career-ops applied to or skipped.
   const skips = loadSkips();
-  const offList = (e) => e.status === "skipped" || isSkipped(skips, e.url) || e.status === "expired" || inAioTracker(e) || APPLIED_RE.test(trackStatus(e) || "");
+  const offList = (e) => e.status === "skipped" || isSkipped(skips, e.url) || e.status === "expired" || inAioTracker(e) || APPLIED_RE.test(opsTrackStatus(e) || "");
   const portals = (() => {
     const found = new Set();
     for (const sub of [".agents/skills", ".claude/skills"]) {
@@ -883,18 +1129,18 @@ function aioState() {
     scrape: {
       seen: seenList.length, byStatus: countBy(seenList.map((e) => e.status)), byFit: countBy(seenList.map((e) => e.fit)),
       updatedAt: mtime(path.join(d, "job_scraper/seen_jobs.json")),
-      jobs: seenList.map((e) => ({ company: e.company || "Unknown", title: e.title, url: e.url, location: e.location, fit: e.fit, status: isSkipped(skips, e.url) ? "skipped" : e.status, score: scoreOf(e), verdict: e.rank_verdict, tracked: trackStatus(e), firstSeen: e.first_seen, posted: e.posted_date, deadline: e.deadline, source: e.source || e.portal }))
+      jobs: seenList.map((e) => ({ company: e.company || "Unknown", title: e.title, url: e.url, location: e.location, fit: e.fit, status: isSkipped(skips, e.url) ? "skipped" : e.status, score: scoreOf(e), verdict: e.rank_verdict, tracked: trackStatus(e), aioTracked: inAioTracker(e), opsTracked: opsTrackStatus(e), firstSeen: e.first_seen, posted: e.posted_date, deadline: e.deadline, source: e.source || e.portal }))
         .sort((a, b) => ((b.status !== "expired") - (a.status !== "expired")) || ((b.score ?? -1) - (a.score ?? -1)) || ({ high: 2, medium: 1 }[b.fit] || 0) - ({ high: 2, medium: 1 }[a.fit] || 0)),
     },
     rank: {
       ranked: ranked.length,
-      top: ranked.filter((e) => scoreOf(e) != null && e.location_verdict !== "FAIL" && e.language_gate !== "FAIL" && !offList(e))
+      top: ranked.filter((e) => scoreOf(e) != null && !isVetoed(e) && !offList(e))
         .sort((a, b) => scoreOf(b) - scoreOf(a))
         .map((e) => ({ company: e.company || "Unknown", title: e.title, score: scoreOf(e), verdict: e.rank_verdict, url: e.url, location: e.location,
           deadline: e.deadline, strengths: Array.isArray(e.strengths) ? e.strengths : [], gaps: Array.isArray(e.gaps) ? e.gaps : [],
-          tracked: trackStatus(e) })),
-      applied: ranked.filter((e) => offList(e)).length,
-      vetoed: ranked.filter((e) => e.location_verdict === "FAIL" || e.language_gate === "FAIL").length,
+          tracked: trackStatus(e), aioTracked: inAioTracker(e), opsTracked: opsTrackStatus(e) })),
+      applied: ranked.filter((e) => isApplied(e)).length,
+      vetoed: ranked.filter((e) => isVetoed(e)).length,
     },
     apply: {
       cvs: countFiles(path.join(d, "cv"), /^main_(?!example).*\.tex$/),
@@ -1113,6 +1359,38 @@ const server = http.createServer(async (req, res) => {
       return json(res, 400, { error: "Unknown provider operation" });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/firecrawl-config") {
+      return json(res, 200, await getFirecrawlStatus());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/firecrawl-config") {
+      const b = await body(req).catch(() => ({}));
+      try {
+        saveFirecrawlEnv({
+          apiKey: b.apiKey,
+          url: b.url,
+          clear: Boolean(b.clear),
+        });
+        return json(res, 200, { ok: true, ...(await getFirecrawlStatus()) });
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/firecrawl-test") {
+      const b = await body(req).catch(() => ({}));
+      const r = await testFirecrawlConnection({ url: b.url, apiKey: b.apiKey });
+      return json(res, 200, r);
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/firecrawl-local-setup") {
+      const action = ACTIONS.find((a) => a.id === "firecrawl-local-setup");
+      const clash = [...jobs.values()].find((j) => ["running", "waiting"].includes(j.status) && j.actionId === action.id);
+      if (clash) return json(res, 409, { error: `"${action.label}" is already running`, jobId: clash.id });
+      const job = startJob(action, {});
+      return json(res, 200, { jobId: job.id });
+    }
+
     if (req.method === "POST" && url.pathname === "/api/scrape-url") {
       const b = await body(req).catch(() => ({}));
       const r = await scrapeJobsFromUrl(b.url, {
@@ -1134,26 +1412,44 @@ const server = http.createServer(async (req, res) => {
       const role = cleanCell(b.title || b.role, "Role");
       const company = cleanCell(b.company, new URL(jobUrl).hostname.replace(/^www\./, ""));
       const location = cleanCell(b.location, "Unknown");
+      const rawPosted = String(b.postedAt || "").trim();
+      const postedIso = /^\d{4}-\d{2}-\d{2}$/.test(rawPosted)
+        ? rawPosted
+        : (rawPosted && Number.isFinite(Date.parse(rawPosted)) ? new Date(Date.parse(rawPosted)).toISOString().slice(0, 10) : null);
       const file = path.join(REPOS.ops.dir, "data", "pipeline.md");
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const cur = read(file) || "# Pipeline\n\n## Pending\n\n## Processed\n";
-      const lines = cur.replace(/\r\n/g, "\n").split("\n");
       const k = normUrl(jobUrl);
-      if (lines.some((l) => /^- \[[ x]\] /i.test(l) && normUrl(splitPipeFields(l)[0]) === k)) {
-        return json(res, 200, { ok: true, duplicate: true });
+      const entry = `- [ ] ${jobUrl} | ${company} | ${role} | ${location}${postedIso ? ` | posted: ${postedIso}` : ""}`;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const existed = fs.existsSync(file);
+        const rawCur = existed ? fs.readFileSync(file, "utf8") : "# Pipeline\n\n## Pending\n\n## Processed\n";
+        const eol = rawCur.includes("\r\n") ? "\r\n" : "\n";
+        const lines = rawCur.replace(/\r\n/g, "\n").split("\n");
+        if (lines.some((l) => extractUrls(l).some((u) => normUrl(u) === k))) {
+          return json(res, 200, { ok: true, duplicate: true });
+        }
+        const pIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "pending");
+        if (pIdx >= 0) {
+          let at = lines.findIndex((l, j) => j > pIdx && /^#{1,2}[ \t]/.test(l));
+          if (at < 0) at = lines.length;
+          while (at > pIdx + 1 && lines[at - 1].trim() === "") at--;
+          lines.splice(at, 0, entry);
+        } else {
+          const procIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "processed");
+          if (procIdx >= 0) lines.splice(procIdx, 0, "## Pending", entry, "");
+          else lines.push("## Pending", entry);
+        }
+        const nextTxt = lines.join(eol).replace(/(?:\r?\n)*$/, eol);
+        const tmp = path.join(path.dirname(file), `.${path.basename(file)}.dashboard.${process.pid}.${Date.now()}.tmp`);
+        fs.writeFileSync(tmp, nextTxt);
+        if (existed && fs.readFileSync(file, "utf8") !== rawCur) {
+          fs.rmSync(tmp, { force: true });
+          continue;
+        }
+        fs.renameSync(tmp, file);
+        return json(res, 200, { ok: true, duplicate: false });
       }
-      const pIdx = lines.findIndex((l) => /^##\s+pending\s*$/i.test(l.trim()));
-      const entry = `- [ ] ${jobUrl} | ${company} | ${role} | ${location} | posted: ${new Date().toISOString().slice(0, 10)}`;
-      if (pIdx >= 0) {
-        let at = lines.findIndex((l, j) => j > pIdx && /^#{1,2}[ \t]/.test(l));
-        if (at < 0) at = lines.length;
-        while (at > pIdx + 1 && lines[at - 1].trim() === "") at--;
-        lines.splice(at, 0, entry);
-      } else {
-        lines.push("## Pending", entry);
-      }
-      fs.writeFileSync(file, lines.join("\n").replace(/\n*$/, "\n"));
-      return json(res, 200, { ok: true, duplicate: false });
+      return json(res, 409, { error: "pipeline.md changed concurrently; retry" });
     }
 
     if (req.method === "POST" && url.pathname === "/api/run") {

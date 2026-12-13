@@ -1,102 +1,180 @@
-# Setup guide (for Claude)
+# Setup Guide
 
-This file is written for Claude Code. When the user asks you to set this project up, follow these steps in order. Talk to the user in plain, non-technical language: they may never have used a terminal.
+Step-by-step setup for **Job Search Control** (for both human users and AI coding assistants running setup).
 
 ## Ground rules
 
-- **Ask before you install anything system-wide**, such as Homebrew packages, TinyTeX or global npm packages. Tell the user what it is for and roughly how big it is.
-- **Never invent facts about the user.** Their CV, skills, salary and location must come from them, from a CV file they give you, or from their LinkedIn profile if they paste it.
-- **Never commit personal data.** The `.gitignore` already excludes both tool folders, the logs and the profile files. Don't change that, and don't use `git add -f`.
-- **Never submit a job application.** This applies during setup and at every other time.
-- If a step fails, show the user the error in a sentence and fix it before moving on. Don't skip steps silently.
+- **Ask before installing system-wide packages** (Homebrew, apt/dnf/pacman, TinyTeX, Docker, Rust, global packages). Explain what each package is for.
+- **Never invent candidate facts.** CV details, skills, salary, and location must come from the candidate's CV or direct input.
+- **Never commit personal data.** [.gitignore](.gitignore) excludes `career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, and runtime files in `control-center/`. Never force-add them.
+- **Human-in-the-loop by default.** Standard form fillers (`ops-fill-form`, `aio-fill-form`) stop before Submit. Only the explicit **Auto-apply** (`ops-auto-apply`) action submits a job the user has already verified.
+
+---
 
 ## 1. Check prerequisites
 
-Run these and summarise what's missing in one short list:
-
 ```bash
-node --version      # need 22.13 or newer
-python3 --version   # need 3.10 or newer
+bun --version        # recommended runtime (or Node.js 22.13+)
+node --version       # fallback runtime (>= 22.13) and career-ops tooling
+python3 --version    # >= 3.10 (for ai-job-search tools)
 git --version
-claude --version    # Claude Code
-bun --version       # optional, used by ai-job-search's scrapers
-lualatex --version  # LaTeX, for CV PDFs
+agy --version        # Antigravity CLI (or claude --version for Claude Code)
+lualatex --version   # LaTeX for CV PDFs
+pdftotext -v         # Poppler, for CV page-fill & ATS checks
 ```
 
-Install what's missing, after asking the user first:
-- **Node:** `brew install node` on macOS, or nvm.
-- **Python:** `brew install python`.
-- **Bun:** `curl -fsSL https://bun.sh/install | bash`.
-- **LaTeX:** follow the TinyTeX section of ai-job-search's `SETUP.md` (step 3 below). It includes the `tlmgr install …` package list the CV template needs.
+Recommended installs:
+- **Bun:** `curl -fsSL https://bun.sh/install | bash` (Windows PowerShell: `powershell -ExecutionPolicy Bypass -c "irm https://bun.sh/install.ps1 | iex"` or `winget install Oven-sh.Bun`)
+- **AI CLI (at least one):**
+  - **Antigravity (`agy`):** install `agy` and run `agy login` (verify with `agy models`)
+  - **Claude Code (`claude`):** `npm install -g @anthropic-ai/claude-code`
+- **Browser tools:**
+  - `bun add -g agent-browser` (used by Tier 2 of the Providers URL scraper)
+  - For Claude Code form filling: `claude mcp add playwright -- npx @playwright/mcp@latest`
+- **LaTeX & `pdftotext`:** follow the TinyTeX / MiKTeX section in `ai-job-search/SETUP.md` for `lualatex`, and install Poppler for `pdftotext` (see Fallbacks below).
 
-**Browser tools:** form filling needs Playwright tools in Claude Code. Check with `claude mcp list`, or look for the Playwright plugin. If they're missing, help the user add the Playwright MCP server: `claude mcp add playwright -- npx @playwright/mcp@latest`.
+---
 
-## 2. Download the two tools
+## 2. Clone the two tools
 
-From the repo root, which contains `control-center/`, clone them **with these exact folder names**, because the dashboard looks for them there:
+From the repo root (next to `control-center/`), clone with these exact folder names:
 
 ```bash
 git clone https://github.com/career-ops-hq/career-ops.git
 git clone https://github.com/MadsLorentzen/ai-job-search.git
 ```
 
-If the folders already exist, leave them alone and run `git pull` in each.
+If both folders already exist, run `git pull` inside each instead.
+
+---
 
 ## 3. Set up each tool
 
-Each tool has its own setup docs. Read them and follow them; they are the source of truth and change over time.
-
 **career-ops**
-1. Run `cd career-ops && npm install && npx playwright install chromium`.
-2. Read `career-ops/README.md` (the setup / "your turn" part) and `career-ops/CLAUDE.md`.
-3. Run its onboarding. It creates `cv.md`, `config/profile.yml`, `modes/_profile.md` and `portals.yml`, using the user's CV and preferences.
-4. Run `node doctor.mjs` and fix anything it reports.
+1. Install dependencies and Playwright Chromium:
+   ```bash
+   cd career-ops && npm install && npx playwright install chromium
+   ```
+2. Read `career-ops/README.md` and `career-ops/CLAUDE.md`, then run onboarding to create `cv.md`, `config/profile.yml`, `modes/_profile.md`, and `portals.yml`.
+3. Verify with:
+   ```bash
+   node doctor.mjs
+   ```
 
 **ai-job-search**
-1. Follow `ai-job-search/SETUP.md`: Python packages, Bun, LaTeX and the smoke tests.
-2. Fill in the candidate profile it describes: the profile section of `CLAUDE.md`, `.claude/skills/job-application-assistant/01-candidate-profile.md`, and the master CV in `cv/`.
-3. Set up the job sites it searches, as its docs describe.
+1. Follow `ai-job-search/SETUP.md` (Python packages, Bun, LaTeX/TinyTeX, smoke tests).
+2. Populate the candidate profile in `ai-job-search/CLAUDE.md`, `ai-job-search/.claude/skills/job-application-assistant/01-candidate-profile.md`, and the master CV in `ai-job-search/cv/`.
 
-**Collect the user's details once and reuse them for both tools.** Ask for:
-- their CV (a PDF or pasted text);
-- target roles;
-- locations, and whether they would relocate;
-- a minimum salary;
-- work authorisation;
-- notice period;
-- skills they want to learn;
-- deal-breakers.
+Collect candidate details once (CV, target roles, locations/relocation, minimum salary, work authorization, notice period, target skills, deal-breakers) and reuse them across both tools.
 
-Don't ask for anything you can read from their CV.
+---
 
 ## 4. Set the home country
 
-The dashboard sorts jobs by home country first, then remote, then abroad. The default is India: see `INDIA_RE` in `control-center/server.mjs` and the `"India"` labels in `control-center/index.html`. If the user lives somewhere else, ask whether they want this changed. If they do, replace the city list with their country's main cities and change the labels.
+The dashboard sorts jobs by home country first, then remote, then abroad (`INDIA_RE` in [control-center/server.mjs](control-center/server.mjs) and `"India"` labels in [control-center/index.html](control-center/index.html)). Update those if the candidate is based outside India.
+
+---
 
 ## 5. Start the dashboard
 
+From the repository root:
+
 ```bash
-node control-center/server.mjs
+bun run start        # dashboard at http://localhost:4600
+# or watch mode:
+bun run dev
+# or portal scan:
+bun run scan
+bun run scan:verify
 ```
 
-It prints `Job Search Control Center → http://localhost:4600`. Check that it works:
-1. `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:4600/` should print `200`.
-2. Open the page for the user with `open http://localhost:4600` on macOS or `xdg-open` on Linux.
+To select the AI provider explicitly or change the port:
 
-If port 4600 is busy, use `CC_PORT=4700 node control-center/server.mjs`.
+```bash
+AGENT_PROVIDER=agy bun run start
+# or
+AGENT_PROVIDER=claude CC_PORT=4700 bun run start
+```
 
-Optional: if the user wants it running in the background or starting at login, offer a `nohup` command or a launchd/systemd entry, and explain how to stop it.
+Verify the server responds:
 
-## 6. Hand over
+```bash
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4600/
+# expect 200
+```
 
-Tell the user, in a few lines:
-- Free buttons cost nothing. **Uses AI** buttons use their Claude plan or API credits.
-- A good first run:
-  - Find new jobs (career-ops)
-  - Let AI review my job list
-  - skip unwanted jobs
-  - Prepare an application (ai-job-search)
-  - Fill the application form
-  - they review it and press Submit themselves.
-- They can add skills and projects on the **My profile** page, and both tools get them.
-- `control-center/README.md` explains every page.
+---
+
+## 6. Firecrawl setup (optional Tier 3 scraper & `--verify` check)
+
+The **Providers** URL scraper ([lib/job-scraper.mjs](lib/job-scraper.mjs)) runs **1) Direct HTTP / ATS API** → **2) Local `agent-browser`** → **3) Firecrawl**. Firecrawl is optional and configured via **Providers → Firecrawl Setup** or root `.env`:
+
+1. **Cloud API key:**
+   Save `FIRECRAWL_API_KEY=fc-...` (and optionally `FIRECRAWL_URL=https://api.firecrawl.dev`) in **Providers → Firecrawl Setup** or in root `.env` (`chmod 600 .env`).
+2. **Local Self-Hosted Firecrawl (Docker Auto-setup):**
+   Click **Auto-setup Local Firecrawl (Docker)** in **Providers → Firecrawl Setup** (requires `git`, `docker`, `docker compose`). It clones `https://github.com/firecrawl/firecrawl.git` into `local-firecrawl/`, writes `local-firecrawl/.env` (`PORT=3002`, `HOST=0.0.0.0`, `USE_DB_AUTHENTICATION=false`), starts `docker compose up -d`, and writes `FIRECRAWL_URL=http://localhost:3002` to root `.env`.
+3. **Manual OS, Rust, and C/C++ prerequisites (Docker or native builds of `html-to-markdown`, `playwright`, `pdf`, `bullmq` / Redis / Postgres):**
+   - **Linux:**
+     - *Debian / Ubuntu:*
+       ```bash
+       sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev clang cmake libpq-dev git curl docker.io docker-compose-v2
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+     - *Fedora / RHEL:*
+       ```bash
+       sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config openssl-devel clang cmake postgresql-devel git curl docker docker-compose-plugin
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+     - *Arch Linux:*
+       ```bash
+       sudo pacman -Syu --needed base-devel pkgconf openssl clang cmake postgresql-libs git curl docker docker-compose
+       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+       ```
+   - **macOS:**
+     ```bash
+     xcode-select --install
+     brew install pkg-config openssl@3 cmake postgresql@16 git
+     brew install --cask docker   # or Colima: brew install docker docker-compose colima && colima start
+     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+     ```
+   - **Windows:**
+     - *WSL2 (recommended):* `wsl --install -d Ubuntu` with Docker Desktop WSL 2 engine, then run the Debian/Ubuntu steps.
+     - *Native PowerShell:*
+       ```powershell
+       winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+       winget install Kitware.CMake LLVM.LLVM ShiningLight.OpenSSL.Dev Git.Git Rustlang.Rustup Docker.DockerDesktop
+       rustup default stable-msvc
+       ```
+   - Then clone & start manually:
+     ```bash
+     git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
+     printf "PORT=3002\nHOST=0.0.0.0\nUSE_DB_AUTHENTICATION=false\n" > local-firecrawl/.env
+     cd local-firecrawl && docker compose up -d
+     ```
+
+---
+
+## 7. If a tool is missing (Fallbacks)
+
+- **Bun unavailable:**
+  Install Bun (`curl -fsSL https://bun.sh/install | bash`), or fall back to Node.js 22.13+:
+  ```bash
+  node control-center/server.mjs
+  node career-ops/scan.mjs
+  node career-ops/scan.mjs --verify
+  ```
+- **`agy` unavailable:**
+  Use Claude Code instead (`AGENT_PROVIDER=claude bun run start` or `AGENT_PROVIDER=claude node control-center/server.mjs`), or install `agy` and run `agy login`.
+- **Docker unavailable for local Firecrawl:**
+  Use a Cloud `FIRECRAWL_API_KEY` in `.env` / **Providers → Firecrawl Setup**, or run the manual OS/Rust/C-libs setup above. Direct fetch (Tier 1) and `agent-browser` (Tier 2) continue working without Firecrawl.
+- **`agent-browser` or `pdftotext` unavailable:**
+  - `agent-browser`: `bun add -g agent-browser` (or `npm install -g agent-browser`)
+  - `pdftotext` (Poppler): `sudo apt-get install -y poppler-utils` (Debian/Ubuntu), `sudo dnf install -y poppler-utils` (Fedora), `sudo pacman -S --needed poppler` (Arch), `brew install poppler` (macOS), or `winget install oschwartz10612.Poppler` (Windows).
+
+---
+
+## 8. Hand over
+
+- Free actions (`Find new jobs`, `Still open?`, `Skip`, `Providers` Tier 1/2 scrape) spend zero AI credits. AI actions stream in the side panel.
+- Recommended workflow: **Find new jobs** (or **Providers → Scrape → + Queue**) → **Let AI review my job list** → **Skip** unwanted roles → **Prepare an application** / **Fill form** → review and press **Submit** yourself (or use opt-in **Auto-apply** only on jobs you already verified).
+- See [control-center/README.md](control-center/README.md) for page-by-page reference.

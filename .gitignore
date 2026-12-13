@@ -21,3 +21,7 @@ control-center/cvbuild/
 .DS_Store
 *.mp4
 node_modules/
+
+# Firecrawl API keys and local self-hosted checkout
+.env
+local-firecrawl/

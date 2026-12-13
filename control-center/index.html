@@ -360,6 +360,15 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .skipped-list summary { cursor: pointer; color: var(--muted, inherit); }
 .sk-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
 .sk-row > span { min-width: 0; overflow-wrap: anywhere; }
+.fc-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-top: 16px; border-color: color-mix(in srgb, var(--accent) 35%, var(--ring)); background: color-mix(in srgb, var(--accent-soft) 28%, var(--surface)); }
+.fc-prereqs { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 14px; }
+.fc-pre { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px; font-size: 12px; background: var(--surface-2); border: 1px solid var(--ring); color: var(--ink-2); }
+.fc-pre .dot { width: 7px; height: 7px; }
+.fc-pre.ok .dot { background: var(--good); }
+.fc-pre.miss .dot { background: var(--muted); }
+.fc-cmd { margin-top: 10px; border: 1px solid var(--grid); border-radius: 10px; background: var(--surface-2); overflow: hidden; }
+.fc-cmd-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--grid); font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.fc-cmd pre { margin: 0; padding: 11px 12px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
 
 .mobile-nav { display: none; }
 td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
@@ -436,7 +445,7 @@ const fmt = (n) => (n ?? 0).toLocaleString();
 const ago = (t) => { if (!t) return "never"; const s = (Date.now() - new Date(t).getTime()) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " days ago"; };
 const dur = (a, b) => { const s = Math.max(0, Math.round(((b || Date.now()) - a) / 1000)); return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"; };
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
-const REPO = { ops: "career-ops", aio: "ai-job-search" };
+const REPO = { ops: "career-ops", aio: "ai-job-search", root: "Firecrawl" };
 let PROVIDER = "agy", CONNECTED_MODELS = [];
 const modelPref = () => { try { return localStorage.getItem("cc-model") || "smart"; } catch { return "smart"; } };
 function modelOptions() {
@@ -455,20 +464,28 @@ function syncModelSelect() {
   const opts = modelOptions();
   ms.innerHTML = opts.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("");
   const cur = modelPref();
-  ms.value = opts.some((m) => m.id === cur) ? cur : "smart";
-  if (ms.value !== cur) { try { localStorage.setItem("cc-model", ms.value); } catch {} }
+  if (opts.some((m) => m.id === cur)) {
+    ms.value = cur;
+  } else {
+    ms.value = "smart";
+    // Avoid overwriting saved preference when models fail to load transiently.
+    if (CONNECTED_MODELS.length) {
+      try { localStorage.setItem("cc-model", "smart"); } catch {}
+    }
+  }
 }
 // What a run will use, for display (mirrors the server's pickModel).
 function runModel(a) {
   const p = modelPref();
   let label = modelLabel(p);
-  if (p === "smart" && CONNECTED_MODELS.length) {
+  if (p === "smart" && PROVIDER === "agy" && CONNECTED_MODELS.length) {
     const picked = (a.model === "sonnet" || a.model === "haiku")
       ? (CONNECTED_MODELS.find((m) => /medium|low|flash|mini|lite/i.test(m.id)) || CONNECTED_MODELS[0])
       : (CONNECTED_MODELS.find((m) => /high(?!.*x)|pro|max/i.test(m.id)) || CONNECTED_MODELS[0]);
     label = picked.label;
   } else if (p === "smart") {
-    label = a.model ? `${a.model} (smart)` : "Default model";
+    const direct = PROVIDER !== "agy" && a.model && CONNECTED_MODELS.find((m) => m.id === a.model);
+    label = direct ? direct.label : (PROVIDER !== "agy" && a.model) ? `${a.model} (smart)` : "Default model";
   }
   return label + (a.effort ? ` · ${a.effort} effort` : "");
 }
@@ -509,7 +526,7 @@ const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}<
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "" };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -531,12 +548,20 @@ function toast(msg, act) {
 // Skip a job: it leaves the shortlist, the found/waiting lists and the job picker. Undo from the toast or the Skipped list.
 const skipAttrs = (url, company, role, from) => `data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-from="${from}"`;
 const skipBtn = (url, company, role, from, compact) => `<button class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip this job" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}${compact ? "" : `<span class="bl">Skip</span>`}</button>`;
-async function skipJob(d, undo) {
-  const r = await fetch("/api/skip", { method: "POST", headers: H, body: JSON.stringify({ url: d.url, company: d.company, role: d.role, from: d.from, undo }) });
-  if (!r.ok) return toast("Couldn't save that");
-  await refresh();
-  if (undo) toast(`${d.company || "Job"} is back on your list`);
-  else toast(`Skipped ${d.company || "job"}`, { label: "Undo", run: () => skipJob(d, true) });
+async function skipJob(d, undo, btn) {
+  try {
+    const r = await fetch("/api/skip", { method: "POST", headers: H, body: JSON.stringify({ url: d.url, company: d.company, role: d.role, from: d.from, undo }) });
+    if (!r.ok) {
+      if (btn) btn.disabled = false;
+      return toast("Couldn't save that");
+    }
+    await refresh(true);
+    if (undo) toast(`${d.company || "Job"} is back on your list`);
+    else toast(`Skipped ${d.company || "job"}`, { label: "Undo", run: () => skipJob(d, true) });
+  } catch {
+    if (btn) btn.disabled = false;
+    toast("Couldn't save that");
+  }
 }
 function skippedJobsList(from) {
   const list = (STATE.skipped || []).filter((j) => j.from === from);
@@ -630,7 +655,30 @@ const emptyChart = (txt) => `<div class="empty-chart">${txt}</div>`;
 const stat = (icn, label, value, hint) => `<div class="card stat"><div class="label"><span class="ic">${ic(icn)}</span>${label}</div><div class="value">${value}</div><div class="hint">${esc(hint)}</div></div>`;
 
 // The career-ops tracker lists every evaluated job; only these statuses mean you actually applied.
-const APPLIED_RE = /applied|interview|offer|reject|respond|hired|accept|withdraw|discard|closed/i;
+const APPLIED_RE = /applied|interview|offer|reject|respond|hired|accept|withdraw|discard|closed|skip|assessment|aplicad[oa]|entrevista|oferta|rechazad[oa]|descartad[oa]/i;
+const KEEP_QUERY_PARAMS = new Set(["gh_jid", "currentjobid", "jobid", "jid", "job", "id", "posting", "reqid", "requisition", "ashby_jid"]);
+function normUrl(u) {
+  const raw = String(u || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const pathname = parsed.pathname.toLowerCase().replace(/\/+$/, "");
+    const kept = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      if (KEEP_QUERY_PARAMS.has(k.toLowerCase())) kept.push([k.toLowerCase(), v]);
+    }
+    kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    const qs = kept.length ? "?" + kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&") : "";
+    const hash = parsed.hash && parsed.hash.startsWith("#/") ? parsed.hash.toLowerCase().replace(/\/+$/, "") : "";
+    return `${host}${pathname}${qs}${hash}`;
+  } catch {
+    return raw.toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/[?#].*$/, "").replace(/\/+$/, "");
+  }
+}
+const INDIA_RE = /\b(india|bengaluru|bangalore|pune|hyderabad|gurugram|gurgaon|noida|mumbai|chennai|delhi|ncr|kolkata|ahmedabad|jaipur|udaipur|kochi|coimbatore|chandigarh|indore|trivandrum|thiruvananthapuram)\b/i;
+const REGION_RANK = { india: 0, remote: 1, abroad: 2 };
+const regionOf = (loc = "", explicit) => (explicit && explicit in REGION_RANK) ? explicit : (INDIA_RE.test(loc) ? "india" : /remote|anywhere|worldwide/i.test(loc) ? "remote" : "abroad");
 const appliedCount = (t) => Object.entries(t.byStatus).filter(([k]) => APPLIED_RE.test(k)).reduce((n, [, v]) => n + v, 0);
 
 // ---------- Overview ----------
@@ -655,7 +703,7 @@ function statusCard() {
   else if (w.length) { headline = w.length > 1 ? `Claude is waiting for your answer in ${w.length} conversations` : `Claude is waiting for your answer: ${w[0].label}`; detail = "Open it to read what Claude asked and reply."; }
   else { headline = (r[0] ? r[0].label : describeExternal(ext[0])) + (n > 1 ? ` + ${n - 1} more` : ""); detail = "Working in the background. You can close this page; it keeps going."; }
   const rows = [
-    ...r.map((j) => `<div class="run-row"><span class="dot busy"></span><span>${esc(j.label)} <span style="opacity:.75">· ${REPO[j.repo]} · ${j.status === "waiting" ? "waiting for you" : dur(j.startedAt)}</span></span><button class="btn sm" data-open="${j.id}">${j.status === "waiting" ? "Reply" : "Watch"}</button></div>`),
+    ...r.map((j) => `<div class="run-row"><span class="dot busy"></span><span>${esc(j.label)} <span style="opacity:.75">· ${REPO[j.repo]} · ${j.status === "waiting" ? "waiting for you" : `<span data-dur="${j.startedAt}">${dur(j.startedAt)}</span>`}</span></span><button class="btn sm" data-open="${j.id}">${j.status === "waiting" ? "Reply" : "Watch"}</button></div>`),
     ...ext.map((p) => `<div class="run-row"><span class="dot busy"></span><span>${esc(describeExternal(p))} <span style="opacity:.75">· ${REPO[p.repo]} · from a terminal · ${esc(p.etime)}</span></span></div>`),
   ].join("");
   return `<div class="card status-card"><div class="eyebrow">Right now</div><div class="headline">${esc(headline)}</div><div class="detail">${esc(detail)}</div>${rows ? `<div class="running">${rows}</div>` : ""}</div>`;
@@ -675,7 +723,7 @@ function journey() {
     { n: 1, name: "Search", num: o.scan.historyRows + a.scrape.seen, what: "jobs looked at", live: act.has("ops:scan") || act.has("aio:scrape") },
     { n: 2, name: "Shortlist", num: o.pipeline.pending + a.scrape.jobs.filter((j) => j.status !== "expired").length, what: "matched your titles", live: false },
     { n: 3, name: "Review", num: o.tracker.total + a.rank.ranked, what: "scored by AI", live: act.has("ops:evaluate") || act.has("aio:rank") },
-    { n: 4, name: "Apply", num: applied, what: "applications sent", live: act.has("aio:apply") },
+    { n: 4, name: "Apply", num: applied, what: "applications sent", live: act.has("aio:apply") || act.has("ops:apply") },
     { n: 5, name: "Interview", num: interviews, what: "interviews & offers", live: false },
   ];
   return `<div class="journey" style="--n:${steps.length}">${steps.map((s) => `<div class="step ${s.live ? "live" : s.num ? "done" : ""}"><div class="bubble">${s.live ? ic("spark") : s.num ? ic("check") : s.n}</div><div class="name">${s.name}</div><div class="num">${fmt(s.num)}</div><div class="what">${s.what}${s.live ? ` · <b style="color:var(--accent-ink)">working now</b>` : ""}</div></div>`).join("")}</div>`;
@@ -750,6 +798,7 @@ function renderOverview() {
     <div class="card next-card"><div class="eyebrow">Suggested next step</div><div class="headline">${esc(n.t)}</div><p>${esc(n.d)}</p>
       <div class="btns">${n.acts.map(actionBtn).join("")}${n.also ? `<button class="btn" data-nav="${n.also}">Browse the list ${ic("arrow")}</button>` : ""}</div></div>
   </div>
+  ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; add a Firecrawl API key or spin up free local Firecrawl (Docker) for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="providers">${ic("globe")}Set up Firecrawl</button></div>` : ""}
   <section class="grid g4">
     ${stat("search", "Jobs scanned", fmt(o.scan.historyRows + a.scrape.seen), `last search ${ago(o.scan.lastAt)}`)}
     ${stat("inbox", "Waiting for review", fmt(o.pipeline.pending), `${fmt((o.pipeline.byRegion || {}).india || 0)} in India · ${fmt((o.pipeline.byRegion || {}).remote || 0)} remote · ${fmt((o.pipeline.byRegion || {}).abroad || 0)} abroad`)}
@@ -769,7 +818,7 @@ function actionCards(repo) {
     return `<div class="card action ${a.kind !== "cmd" ? (a.icon === "form" ? "is-term" : "is-ai") : ""} ${j ? "is-running" : ""}" data-run="${a.id}" role="button" tabindex="0">
       <div class="top"><span class="ic">${ic(a.icon)}</span>${a.kind === "cmd" ? `<span class="tag free">Free</span>` : `<span class="tag ai">${ic("spark")}Uses AI</span>`}</div>
       <h3>${esc(a.label)}</h3><p>${esc(a.desc)}</p>
-      <div class="go">${j ? `<span class="row"><span class="dot busy"></span>${j.status === "waiting" ? "Waiting for your reply" : "Working · " + dur(j.startedAt)}</span><span class="row">Open ${ic("arrow")}</span>` : `<span>${a.input ? "Choose a job" : "Start"}</span>${ic("arrow")}`}</div></div>`;
+      <div class="go">${j ? `<span class="row"><span class="dot busy"></span>${j.status === "waiting" ? "Waiting for your reply" : `Working · <span data-dur="${j.startedAt}">${dur(j.startedAt)}</span>`}</span><span class="row">Open ${ic("arrow")}</span>` : `<span>${a.input ? "Choose a job" : "Start"}</span>${ic("arrow")}`}</div></div>`;
   }).join("")}</div>`;
 }
 
@@ -846,13 +895,13 @@ function renderAio() {
             ${r.gaps.length ? `<div class="sl-list gap"><b>Gaps</b><ul>${r.gaps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}</details>` : ""}
         </div>
         <div class="sl-score">${r.score}<small>/100</small></div>
-        <div class="sl-acts">${r.tracked ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}Fill form</button>${skipBtn(r.url, r.company, r.title, "aio")}</div>
+        <div class="sl-acts">${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}Fill form</button>${skipBtn(r.url, r.company, r.title, "aio")}</div>
       </div>`).join("")}</div>
-      ${a.rank.top.length > 10 ? `<div style="text-align:center;margin-top:12px"><button class="btn sm" data-slall="1">${ui.slAll ? "Show top 10" : `Show all ${a.rank.top.length}`}</button></div>` : ""}
-      ${a.rank.applied ? `<p class="small muted" style="margin:10px 0 0">${a.rank.applied} job(s) you've applied to, drafted, skipped or that expired are hidden here — see them on <a href="#apps" data-nav="apps">Applications</a>.</p>` : ""}
-      ${a.rank.vetoed ? `<p class="small muted" style="margin:10px 0 0">${a.rank.vetoed} ranked job(s) hidden because they failed the location or language check.</p>` : ""}
-      ${skippedJobsList("aio")}`
+      ${a.rank.top.length > 10 ? `<div style="text-align:center;margin-top:12px"><button class="btn sm" data-slall="1">${ui.slAll ? "Show top 10" : `Show all ${a.rank.top.length}`}</button></div>` : ""}`
       : `<div class="empty"><div class="ic">${ic("spark")}</div><h3>No shortlist yet</h3>${a.scrape.seen ? `${fmt(a.scrape.seen)} jobs found — rank them to build your shortlist.<div style="margin-top:14px">${actionBtn("aio-rank-ai")}</div>` : `Start with “Find jobs for me”, then “Rank the jobs found”.<div style="margin-top:14px">${actionBtn("aio-scrape-ai")}</div>`}</div>`}
+    ${a.rank.applied ? `<p class="small muted" style="margin:10px 0 0">${a.rank.applied} job(s) you've applied to, drafted, skipped or that expired are hidden here — see them on <a href="#apps" data-nav="apps">Applications</a>.</p>` : ""}
+    ${a.rank.vetoed ? `<p class="small muted" style="margin:10px 0 0">${a.rank.vetoed} ranked job(s) hidden because they failed the location or language check.</p>` : ""}
+    ${skippedJobsList("aio")}
   </div>
   <div class="section-title"><h2>Jobs ai-job-search found</h2><span class="small muted">${fmt(a.scrape.seen)} total · ${fmt(openJobs.length)} still open</span></div>
   <div class="card">
@@ -874,7 +923,7 @@ function renderAio() {
 }
 
 // ---------- My profile ----------
-let PROFILE = null, profileLoading = false;
+let PROFILE = null, profileLoading = false, profileError = null;
 const PF_TYPES = [
   ["skill", "spark", "Skill"], ["project", "brief", "Project"], ["certification", "check", "Certification"],
   ["experience", "send", "Achievement at a job"], ["other", "info", "Other info"],
@@ -882,11 +931,14 @@ const PF_TYPES = [
 ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio" };
 let BESTCV = null;
 async function loadProfile() {
-  if (profileLoading) return; profileLoading = true;
+  if (profileLoading) return; profileLoading = true; profileError = null;
   try {
     const [r, c] = await Promise.all([fetch("/api/profile", { headers: H }), fetch("/api/best-cv", { headers: H })]);
     if (r.ok) PROFILE = await r.json();
+    else profileError = `Couldn't load profile (HTTP ${r.status})`;
     if (c.ok) BESTCV = await c.json();
+  } catch (e) {
+    profileError = e?.message || "Couldn't load profile";
   } finally { profileLoading = false; }
   if (page === "profile") render(true); else renderNav();
 }
@@ -905,7 +957,11 @@ const PF_WHERE = {
   other: "career-ops profile notes · ai-job-search profile (Additional facts) — not your CV",
 };
 function renderProfile() {
-  if (!PROFILE) { loadProfile(); return `<div class="empty"><h3>Loading your profile…</h3></div>`; }
+  if (!PROFILE) {
+    if (profileError) return `<div class="card empty"><h3>Couldn't load your profile</h3><p class="small muted">${esc(profileError)}</p><button class="btn sm" data-retry="profile">Retry</button></div>`;
+    loadProfile();
+    return `<div class="empty"><h3>Loading your profile…</h3></div>`;
+  }
   const P = PROFILE, f = ui.pf;
   const fields = PF_FIELDS[f.type].map(([k, label, ph, cls, kind]) => `<label class="field ${cls || ""}">${label}
       ${kind === "textarea" ? `<textarea id="pf-${k}" data-pf="${k}" placeholder="${esc(ph)}">${esc(f[k])}</textarea>`
@@ -1047,14 +1103,21 @@ async function openReport(name, title) {
 }
 
 // ---------- AI usage ----------
-let USAGE = null, usageAt = 0;
+let USAGE = null, usageAt = 0, usageLoading = false, usageError = null;
 async function loadUsage() {
-  try { const r = await fetch("/api/usage", { headers: H }); if (r.ok) { USAGE = await r.json(); usageAt = Date.now(); } } catch {}
+  if (usageLoading) return; usageLoading = true; usageError = null;
+  try {
+    const r = await fetch("/api/usage", { headers: H });
+    if (r.ok) { USAGE = await r.json(); usageAt = Date.now(); }
+    else usageError = `Couldn't load AI usage (HTTP ${r.status})`;
+  } catch (e) { usageError = e?.message || "Couldn't load AI usage"; }
+  finally { usageLoading = false; }
   if (page === "usage") render(true);
 }
 const money = (n) => (n >= 10 ? `$${n.toFixed(0)}` : `$${n.toFixed(2)}`);
 function renderUsage() {
-  if (!USAGE || Date.now() - usageAt > 60000) loadUsage();
+  if (!USAGE && usageError) return `<div class="card empty"><h3>Couldn't load AI usage</h3><p class="small muted">${esc(usageError)}</p><button class="btn sm" data-retry="usage">Retry</button></div>`;
+  if (!USAGE || (Date.now() - usageAt > 60000 && !usageError)) loadUsage();
   if (!USAGE) return `<div class="empty"><h3>Reading your Claude sessions…</h3></div>`;
   const S = USAGE.sessions;
   const total = S.reduce((a, x) => a + x.cost, 0);
@@ -1098,12 +1161,236 @@ function renderUsage() {
 // ---------- Activity ----------
 const STATUS_TXT = { opened: "Opened in Terminal", waiting: "Waiting for you", finishing: "Finishing", ok: "Done", failed: "Failed", running: "Running", stopping: "Stopping", stopped: "Stopped" };
 // ---------- Providers & URL Scraper ----------
-let PROVIDERS = null, SCRAPE_RES = null, SCRAPING = false;
+let PROVIDERS = null, providersLoading = false, providersError = null, SCRAPE_RES = null, SCRAPING = false;
+let FIRECRAWL = null, fcLoading = false, fcError = null, FC_SAVING = false, FC_TESTING = false, FC_TEST_RES = null;
+const FC_COMMANDS = {
+  linux: [
+    {
+      title: "Debian / Ubuntu — C/C++ libraries, Rust (rustup/cargo), Docker & local Firecrawl",
+      code: `# 1. C/C++ compiler & libraries (for html-to-markdown, playwright, pdf, bullmq/redis/postgres)
+sudo apt-get update && sudo apt-get install -y \\
+  build-essential pkg-config libssl-dev clang cmake libpq-dev git curl
+
+# 2. Rust toolchain (rustup + cargo)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustc --version && cargo --version
+
+# 3. Docker & Docker Compose plugin
+sudo apt-get install -y docker.io docker-compose-v2
+sudo usermod -aG docker "$USER"
+
+# 4. Clone & run self-hosted Firecrawl
+git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
+printf "PORT=3002\\nHOST=0.0.0.0\\nUSE_DB_AUTHENTICATION=false\\n" > local-firecrawl/.env
+cd local-firecrawl && docker compose up -d`,
+    },
+    {
+      title: "Fedora / RHEL — C/C++ libraries, Rust & Docker",
+      code: `sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config openssl-devel clang cmake postgresql-devel git curl docker docker-compose-plugin
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+sudo systemctl enable --now docker`,
+    },
+    {
+      title: "Arch Linux — C/C++ libraries, Rust & Docker",
+      code: `sudo pacman -Syu --needed base-devel pkgconf openssl clang cmake postgresql-libs git curl docker docker-compose
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+sudo systemctl enable --now docker`,
+    },
+  ],
+  macos: [
+    {
+      title: "macOS (Homebrew + Xcode CLT) — C/C++ libraries, Rust (rustup/cargo) & Docker",
+      code: `# 1. Xcode Command Line Tools (clang & Apple C/C++ headers)
+xcode-select --install
+
+# 2. Homebrew C/C++ libraries (OpenSSL, pkg-config, cmake, libpq, git)
+brew install pkg-config openssl@3 cmake postgresql@16 git
+
+# 3. Rust toolchain (rustup + cargo)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustc --version && cargo --version
+
+# 4. Docker Desktop (or lightweight Colima: brew install docker docker-compose colima && colima start)
+brew install --cask docker
+
+# 5. Clone & run local Firecrawl (containers include html-to-markdown, playwright, pdf, bullmq, redis, postgres)
+git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
+printf "PORT=3002\\nHOST=0.0.0.0\\nUSE_DB_AUTHENTICATION=false\\n" > local-firecrawl/.env
+cd local-firecrawl && docker compose up -d`,
+    },
+  ],
+  windows: [
+    {
+      title: "Windows — WSL2 (Ubuntu, recommended) or PowerShell + VS C++ Build Tools & Rust",
+      code: `# Option A (Recommended): WSL2 Ubuntu + Docker Desktop (WSL 2 engine), then run the Linux Debian/Ubuntu steps inside WSL2
+wsl --install -d Ubuntu
+
+# Option B (Native PowerShell): Visual Studio C++ Build Tools, CMake, Clang, OpenSSL, Git, Rust & Docker
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install Kitware.CMake LLVM.LLVM ShiningLight.OpenSSL.Dev Git.Git
+winget install Rustlang.Rustup
+rustup default stable-msvc
+rustc --version; cargo --version
+winget install Docker.DockerDesktop
+
+# Clone & start local Firecrawl
+git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
+@"
+PORT=3002
+HOST=0.0.0.0
+USE_DB_AUTHENTICATION=false
+"@ | Set-Content -Encoding utf8 local-firecrawl\\.env
+cd local-firecrawl; docker compose up -d`,
+    },
+  ],
+};
+async function loadFirecrawl(syncUrl = false) {
+  if (fcLoading) return; fcLoading = true; fcError = null;
+  try {
+    const r = await fetch("/api/firecrawl-config", { headers: H });
+    if (!r.ok) {
+      fcError = `Couldn't load Firecrawl config (HTTP ${r.status})`;
+    } else {
+      const prevNull = !FIRECRAWL;
+      FIRECRAWL = await r.json();
+      if (prevNull || syncUrl) ui.fcUrl = FIRECRAWL.mode === "local" ? FIRECRAWL.url : "";
+    }
+  } catch (e) {
+    fcError = e?.message || "Couldn't load Firecrawl config";
+  } finally {
+    fcLoading = false;
+  }
+  if (page === "providers" || page === "overview") render(true);
+}
+async function saveFirecrawlConfig(clear = false) {
+  FC_SAVING = true;
+  if (page === "providers") render(true);
+  try {
+    const payload = clear ? { clear: true } : { url: ($("#fcUrl")?.value ?? ui.fcUrl).trim() };
+    if (!clear) {
+      const key = ($("#fcApiKey")?.value ?? ui.fcApiKey).trim();
+      if (!key && !payload.url && !FIRECRAWL?.hasApiKey) {
+        toast("Enter a FIRECRAWL_API_KEY or a local FIRECRAWL_URL");
+        return;
+      }
+      if (key) payload.apiKey = key;
+    }
+    const r = await fetch("/api/firecrawl-config", { method: "POST", headers: H, body: JSON.stringify(payload) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Failed to save Firecrawl config");
+    FIRECRAWL = d;
+    ui.fcApiKey = "";
+    ui.fcUrl = d.mode === "local" ? d.url : "";
+    if (clear) FC_TEST_RES = null;
+    toast(clear ? "Cleared Firecrawl configuration" : "Saved Firecrawl config to .env");
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    FC_SAVING = false;
+    if (page === "providers" || page === "overview") render(true);
+  }
+}
+async function testFirecrawl() {
+  FC_TESTING = true;
+  FC_TEST_RES = null;
+  if (page === "providers") render(true);
+  try {
+    const url = ($("#fcUrl")?.value ?? ui.fcUrl).trim();
+    const apiKey = ($("#fcApiKey")?.value ?? ui.fcApiKey).trim();
+    const payload = {};
+    if (url) payload.url = url;
+    if (apiKey) payload.apiKey = apiKey;
+    const r = await fetch("/api/firecrawl-test", { method: "POST", headers: H, body: JSON.stringify(payload) });
+    FC_TEST_RES = await r.json();
+  } catch (err) {
+    FC_TEST_RES = { ok: false, status: 0, message: err.message };
+  } finally {
+    FC_TESTING = false;
+    if (page === "providers") render(true);
+  }
+}
+async function startLocalFirecrawlSetup() {
+  const live = running().find((j) => j.actionId === "firecrawl-local-setup");
+  if (live) return openDrawer(live.id);
+  const r = await fetch("/api/firecrawl-local-setup", { method: "POST", headers: H, body: "{}" });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    toast(d.error || "Couldn't start Local Firecrawl setup");
+    if (d.jobId) openDrawer(d.jobId);
+    return;
+  }
+  toast("Started: Auto-setup Local Firecrawl (Docker)");
+  await refresh();
+  openDrawer(d.jobId);
+}
+function renderFirecrawlCard() {
+  if (!FIRECRAWL) {
+    if (fcError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><button class="btn sm" data-retry="firecrawl">Retry</button></div><p class="small muted">${esc(fcError)}</p></div>`;
+    loadFirecrawl();
+    return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><span class="small muted">Loading…</span></div></div>`;
+  }
+  const fc = FIRECRAWL;
+  const p = fc.prereqs || {};
+  const fcRunning = running().find((j) => j.actionId === "firecrawl-local-setup");
+  const statusTag = fc.mode === "cloud"
+    ? `<span class="tag ok">Cloud configured (${esc(fc.maskedKey)})</span>`
+    : fc.mode === "local"
+      ? `<span class="tag ok">Local · ${esc(fc.url)}</span>`
+      : `<span class="tag stopped">Not configured</span>`;
+  const preBadge = (name, ok) => `<span class="fc-pre ${ok ? "ok" : "miss"}"><span class="dot"></span>${esc(name)}</span>`;
+  const blocks = FC_COMMANDS[ui.fcTab] || FC_COMMANDS.linux;
+  const hasDocker = p.git && p.docker && p.compose;
+  return `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Firecrawl Setup</h2>${statusTag}</div>
+      <p class="sub">Configure a Firecrawl Cloud API key (<code>FIRECRAWL_API_KEY</code>) or run self-hosted local Firecrawl at <code>http://localhost:3002</code> with Docker.</p>
+      <div class="fc-prereqs">
+        ${preBadge("git", p.git)}${preBadge("docker", p.docker)}${preBadge("docker compose", p.compose)}${preBadge("rustc", p.rustc)}${preBadge("cargo", p.cargo)}${preBadge("C compiler (cc)", p.cc)}
+        ${fc.localDirExists ? `<span class="fc-pre ok"><span class="dot"></span>local-firecrawl/ present</span>` : ""}
+      </div>
+      <div class="pf-grid">
+        <label class="field">FIRECRAWL_API_KEY
+          <input id="fcApiKey" type="password" autocomplete="off" value="${esc(ui.fcApiKey)}" placeholder="${fc.hasApiKey ? `Saved (${esc(fc.maskedKey)}) — enter to replace` : "fc-..."}" data-fc="fcApiKey">
+        </label>
+        <label class="field">FIRECRAWL_URL <span class="help" style="display:inline">(optional; defaults to https://api.firecrawl.dev)</span>
+          <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl)}" placeholder="http://localhost:3002 or https://api.firecrawl.dev" data-fc="fcUrl">
+        </label>
+      </div>
+      <div class="pf-actions">
+        <button class="btn primary" id="fcSaveBtn" ${FC_SAVING ? "disabled" : ""}>${ic("check")}${FC_SAVING ? "Saving…" : "Save config"}</button>
+        <button class="btn" id="fcTestBtn" ${FC_TESTING ? "disabled" : ""}>${ic("pulse")}${FC_TESTING ? "Testing…" : "Test connection"}</button>
+        ${fc.configured ? `<button class="btn danger" id="fcClearBtn" ${FC_SAVING ? "disabled" : ""}>${ic("trash")}Clear</button>` : ""}
+        <span style="flex:1"></span>
+        <button class="btn ai" id="fcAutoSetupBtn">${fcRunning ? `<span class="dot busy" style="background:#fff"></span>Setup running · watch` : `${ic("globe")}Auto-setup Local Firecrawl (Docker)`}</button>
+      </div>
+      ${!hasDocker ? `<div class="small muted" style="margin-top:8px">Docker auto-setup requires <code>git</code>, <code>docker</code>, and <code>docker compose</code>. See the OS / Rust / C-library commands below to install prerequisites.</div>` : ""}
+      ${FC_TEST_RES ? `<div class="insight" style="margin-top:12px">${ic(FC_TEST_RES.ok ? "check" : "x")}<span><b style="color:${FC_TEST_RES.ok ? "var(--good-ink)" : "var(--crit)"}">${FC_TEST_RES.ok ? "Connected" : "Connection failed"}</b>${FC_TEST_RES.status ? ` (HTTP ${FC_TEST_RES.status})` : ""}: ${esc(FC_TEST_RES.message)}</span></div>` : ""}
+      <details style="margin-top:16px" ${!fc.configured ? "open" : ""}>
+        <summary style="cursor:pointer;font-weight:600;font-size:13.5px">Local Firecrawl Setup Commands (Linux, macOS, Windows + Rust &amp; C/C++ libraries)</summary>
+        <p class="small muted" style="margin:6px 0 10px">Firecrawl uses native Rust/C components (<code>html-to-markdown</code>, <code>playwright</code>, <code>pdf</code>, <code>bullmq</code> / Redis / Postgres). Install Docker + Compose for containerized setup, plus Rust (<code>rustup</code>, <code>cargo</code>) and C/C++ libraries if building native crates locally.</p>
+        <div class="seg">
+          ${[["linux", "Linux (Debian/Fedora/Arch)"], ["macos", "macOS (Homebrew + Xcode CLT)"], ["windows", "Windows (WSL2 / PowerShell)"]].map(([k, lbl]) => `<button type="button" data-fctab="${k}" class="${ui.fcTab === k ? "on" : ""}">${lbl}</button>`).join("")}
+        </div>
+        ${blocks.map((b, idx) => `<div class="fc-cmd"><div class="fc-cmd-head"><span>${esc(b.title)}</span><button type="button" class="btn sm" data-fccopy="${idx}">Copy</button></div><pre>${esc(b.code)}</pre></div>`).join("")}
+      </details>
+    </div>`;
+}
 async function loadProviders() {
+  if (providersLoading) return; providersLoading = true; providersError = null;
   try {
     const r = await fetch("/api/providers", { headers: H });
-    if (r.ok) { PROVIDERS = (await r.json()).providers || []; if (page === "providers") render(true); else renderNav(); }
-  } catch {}
+    if (r.ok) { PROVIDERS = (await r.json()).providers || []; }
+    else providersError = `Couldn't load providers (HTTP ${r.status})`;
+  } catch (e) {
+    providersError = e?.message || "Couldn't load providers";
+  } finally {
+    providersLoading = false;
+  }
+  if (page === "providers") render(true); else renderNav();
 }
 async function providerOp(op, payload = {}) {
   const r = await fetch("/api/providers", { method: "POST", headers: H, body: JSON.stringify({ op, ...payload }) });
@@ -1116,6 +1403,7 @@ async function scrapeFromUrl(url, useBrowser = true, useFirecrawl = true) {
   ui.scrapeUrl = url;
   ui.scrapeBrowser = useBrowser;
   ui.scrapeFirecrawl = useFirecrawl;
+  ui.scrapeAll = false;
   SCRAPING = true;
   SCRAPE_RES = null;
   if (page === "providers") render(true);
@@ -1130,10 +1418,17 @@ async function scrapeFromUrl(url, useBrowser = true, useFirecrawl = true) {
   }
 }
 function renderProviders() {
-  if (!PROVIDERS) { loadProviders(); return `<div class="empty"><h3>Loading providers…</h3></div>`; }
+  if (!PROVIDERS) {
+    if (providersError) return `${renderFirecrawlCard()}<div class="card empty"><h3>Couldn't load providers</h3><p class="small muted">${esc(providersError)}</p><button class="btn sm" data-retry="providers">Retry</button></div>`;
+    loadProviders();
+    return `<div class="empty"><h3>Loading providers…</h3></div>`;
+  }
   const res = SCRAPE_RES;
+  const jobs = res?.jobs || [];
+  const visibleJobs = ui.scrapeAll ? jobs : jobs.slice(0, 50);
   return `
     <div class="topbar"><div><h1>Providers &amp; URL Scraper</h1><p class="lead">Scrape jobs from any URL (direct first → local browser → Firecrawl fallback) and manage third-party job providers.</p></div></div>
+    ${renderFirecrawlCard()}
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Scrape jobs from URL</h2><span class="small muted">Tries direct fetch first without Firecrawl</span></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
@@ -1146,23 +1441,24 @@ function renderProviders() {
       </div>
       ${res ? `<div style="margin-top:12px">
         <div class="small muted">
-          ${res.ok ? `✓ Scraped via <b>${esc(res.method)}</b> · found <b>${res.jobs?.length || 0}</b> job link(s)` : `✕ ${esc(res.error || "Scrape failed")}`}
+          ${res.ok ? `✓ Scraped via <b>${esc(res.method)}</b> · found <b>${jobs.length}</b> job link(s)` : `✕ ${esc(res.error || "Scrape failed")}`}
           ${res.attempts?.length ? ` · tried: ${res.attempts.map((a) => `${esc(a.method)} (${a.ok ? "ok" : "failed"})`).join(" → ")}` : ""}
         </div>
-        ${res.jobs?.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th>Actions</th></tr></thead><tbody>
-          ${res.jobs.slice(0, 50).map((j) => `<tr>
+        ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th>Actions</th></tr></thead><tbody>
+          ${visibleJobs.map((j) => `<tr>
             <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${esc(j.url)}</div></td>
             <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button></td>
           </tr>`).join("")}
-        </tbody></table></div>` : ""}
+        </tbody></table></div>
+        ${jobs.length > 50 ? `<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><span class="small muted">Showing ${visibleJobs.length} of ${jobs.length} scraped job(s).</span><button class="btn sm" data-scrapeall="1">${ui.scrapeAll ? "Show first 50" : `Show all ${jobs.length}`}</button></div>` : ""}` : ""}
       </div>` : ""}
     </div>
     <div class="card">
       <div class="card-head"><h2>Third-party job providers</h2><span class="small muted">${PROVIDERS.filter((p) => p.enabled).length} enabled</span></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0">
-        <input id="pvName" placeholder="Provider name (e.g. Cutshort, Instahyre)" style="min-width:180px;flex:1">
-        <input id="pvUrl" type="url" placeholder="https://example.com/jobs" style="min-width:220px;flex:2">
-        <select id="pvCat"><option value="Job Board">Job Board</option><option value="ATS">ATS</option><option value="Custom">Custom</option></select>
+        <input id="pvName" value="${esc(ui.pvName)}" placeholder="Provider name (e.g. Cutshort, Instahyre)" style="min-width:180px;flex:1">
+        <input id="pvUrl" type="url" value="${esc(ui.pvUrl)}" placeholder="https://example.com/jobs" style="min-width:220px;flex:2">
+        <select id="pvCat">${["Job Board", "ATS", "Custom"].map((c) => `<option value="${c}" ${ui.pvCat === c ? "selected" : ""}>${c}</option>`).join("")}</select>
         <button class="btn primary" id="pvAddBtn">${ic("plus")}Add provider</button>
       </div>
       <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead><tbody>
@@ -1188,7 +1484,7 @@ function renderActivity() {
   <div class="topbar"><div><h1>Activity</h1><p class="lead">Everything started from this dashboard, plus anything running from your terminals.</p></div></div>
   <div class="card"><div class="card-head"><h2>Started from this dashboard</h2><span class="small muted">Click one to see what happened</span></div>
     ${all.length ? all.map((j) => `<div class="run-item" data-open="${j.id}"><span class="ic">${ic(j.kind !== "cmd" && j.kind ? "spark" : ACTIONS.find((a) => a.id === j.actionId)?.icon || "term")}</span>
-      <div class="txt"><b>${esc(j.label)}</b><span>${REPO[j.repo]} · ${ago(j.startedAt)} · ${j.status === "waiting" ? "waiting for your reply" : j.endedAt ? "took " + dur(j.startedAt, j.endedAt) : "running " + dur(j.startedAt)}${j.costUsd != null ? ` · AI cost $${j.costUsd.toFixed(2)}` : ""}</span></div>
+      <div class="txt"><b>${esc(j.label)}</b><span>${REPO[j.repo]} · ${ago(j.startedAt)} · ${j.status === "waiting" ? "waiting for your reply" : j.endedAt ? "took " + dur(j.startedAt, j.endedAt) : `running <span data-dur="${j.startedAt}">${dur(j.startedAt)}</span>`}${j.costUsd != null ? ` · AI cost $${j.costUsd.toFixed(2)}` : ""}</span></div>
       <span class="tag ${j.status}">${STATUS_TXT[j.status] || j.status}</span>${ic("arrow")}</div>`).join("")
       : `<div class="empty"><div class="ic">${ic("pulse")}</div><h3>Nothing yet</h3>Runs you start will appear here.</div>`}
   </div>
@@ -1199,40 +1495,99 @@ function renderActivity() {
 }
 
 // ---------- Render ----------
+function tickDurations() {
+  document.querySelectorAll("[data-dur]").forEach((el) => {
+    const start = Number(el.dataset.dur);
+    if (start) el.textContent = dur(start);
+  });
+}
 function render(force = false) {
   if (!STATE) return;
   renderNav();
-  // Re-render only when data changed — or each second-ish while something is running so timers move.
-  const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui, running().length ? Date.now() : 0]);
-  // Profile and usage pages hold their own data (and the profile form holds what you're typing),
-  // so background refreshes don't rebuild them once they're on screen.
-  if (!force && (sig === lastSig || ((page === "profile" || page === "usage" || page === "providers") && renderedPage === page))) return;
+  // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
+  const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
+  // Profile, usage, and providers pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
+  if (!force && (sig === lastSig || ((page === "profile" || page === "usage" || page === "providers") && renderedPage === page))) {
+    tickDurations();
+    return;
+  }
   renderedPage = page;
   lastSig = sig;
-  const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart;
+  const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart, caretEnd = document.activeElement?.selectionEnd;
   const scrolls = [...document.querySelectorAll(".table-wrap")].map((e) => e.scrollTop);
   $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "activity" ? renderActivity() : renderOverview();
   [...document.querySelectorAll(".table-wrap")].forEach((e, i) => (e.scrollTop = scrolls[i] || 0));
-  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caret); } catch {} } }
+  if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caretEnd ?? caret); } catch {} } }
 }
 function go(p) { page = p; history.replaceState(null, "", "#" + p); window.scrollTo({ top: 0 }); render(true); }
 
 // ---------- Run flow ----------
-function knownJobs() {
-  const ranked = STATE.repos.aio.rank.top.filter((r) => !APPLIED_RE.test(r.tracked || "")).map((r) => ({ url: r.url, company: r.company, role: r.title, note: `ranked ${r.score}/100${r.verdict ? " · " + r.verdict.toLowerCase() : ""}`, sort: 1e15 + r.score }));
-  const found = STATE.repos.aio.scrape.jobs.filter((j) => j.status !== "expired" && j.status !== "skipped" && !APPLIED_RE.test(j.tracked || "")).map((j) => ({ url: j.url, company: j.company, role: j.title, note: `found by ai-job-search${j.fit ? " · " + (FIT_TXT[j.fit] || j.fit).toLowerCase() : ""}`, sort: 1e14 + ({ high: 2, medium: 1 }[j.fit] || 0) }));
-  const pending = STATE.repos.ops.pipeline.items.map((i) => ({ url: i.url, company: i.company, role: i.role, note: i.posted ? "posted " + ago(i.posted) : "", sort: i.posted ? Date.parse(i.posted) : 0 }));
-  const seen = new Set();
-  return [...ranked, ...found, ...pending].filter((j) => j.url && !seen.has(j.url) && seen.add(j.url)).sort((a, b) => b.sort - a.sort);
+function knownJobs(repo) {
+  const scrapeMeta = new Map();
+  for (const j of STATE.repos.aio.scrape.jobs) {
+    const k = normUrl(j.url);
+    if (k) scrapeMeta.set(k, j);
+  }
+  const ranked = STATE.repos.aio.rank.top
+    .filter((r) => !APPLIED_RE.test(r.tracked || ""))
+    .map((r) => {
+      const m = scrapeMeta.get(normUrl(r.url));
+      const ts = Date.parse(m?.posted || m?.firstSeen || "") || 0;
+      return {
+        url: r.url, company: r.company, role: r.title, source: "aio",
+        note: `ranked ${r.score}/100${r.verdict ? " · " + r.verdict.toLowerCase() : ""}`,
+        region: regionOf(r.location || m?.location), postedTs: ts, rankScore: r.score || 0,
+      };
+    });
+  const found = STATE.repos.aio.scrape.jobs
+    .filter((j) => j.status !== "expired" && j.status !== "skipped" && !APPLIED_RE.test(j.tracked || ""))
+    .map((j) => ({
+      url: j.url, company: j.company, role: j.title, source: "aio",
+      note: `found by ai-job-search${j.fit ? " · " + (FIT_TXT[j.fit] || j.fit).toLowerCase() : ""}`,
+      region: regionOf(j.location), postedTs: Date.parse(j.posted || j.firstSeen || "") || 0,
+      rankScore: { high: 2, medium: 1 }[j.fit] || 0,
+    }));
+  const pending = STATE.repos.ops.pipeline.items.map((i) => ({
+    url: i.url, company: i.company, role: i.role, source: "ops",
+    note: i.posted ? "posted " + ago(i.posted) : (i.location || "career-ops pipeline"),
+    region: regionOf(i.location, i.region), postedTs: Date.parse(i.posted || "") || 0, rankScore: 0,
+  }));
+  const byUrl = new Map();
+  for (const j of [...ranked, ...found, ...pending]) {
+    const k = normUrl(j.url);
+    if (!k) continue;
+    const prev = byUrl.get(k);
+    if (!prev) byUrl.set(k, j);
+    else {
+      if (!prev.postedTs && j.postedTs) prev.postedTs = j.postedTs;
+      if (REGION_RANK[j.region] < REGION_RANK[prev.region]) prev.region = j.region;
+    }
+  }
+  return [...byUrl.values()].sort((a, b) =>
+    (REGION_RANK[a.region] - REGION_RANK[b.region]) ||
+    (repo === "ops" && a.source !== b.source ? (a.source === "ops" ? -1 : 1) : 0) ||
+    (b.postedTs - a.postedTs) ||
+    (b.rankScore - a.rankScore)
+  );
 }
-function pickerRows(q, selected) {
+function pickerRows(q, selected, repo) {
   const ql = q.toLowerCase();
-  const all = knownJobs();
-  let rows = all.filter((j) => !ql || `${j.company} ${j.role}`.toLowerCase().includes(ql)).slice(0, 60);
-  // The job you clicked "Fill form" on always shows first, even if it's older than the newest 60.
-  const chosen = !ql && all.find((j) => j.url === selected);
+  const all = knownJobs(repo);
+  const filtered = all.filter((j) => !ql || `${j.company} ${j.role} ${j.note}`.toLowerCase().includes(ql));
+  let rows;
+  if (ql || filtered.length <= 120) {
+    rows = filtered.slice(0, 120);
+  } else {
+    // Guarantee neither career-ops nor ai-job-search items are starved by a flat cap.
+    const opsSet = new Set(filtered.filter((j) => j.source === "ops").slice(0, 60));
+    const aioSet = new Set(filtered.filter((j) => j.source !== "ops").slice(0, 60));
+    rows = filtered.filter((j) => opsSet.has(j) || aioSet.has(j));
+  }
+  // The job you clicked "Fill form" on always shows first, even if it's older than the cap.
+  const selNorm = selected ? normUrl(selected) : "";
+  const chosen = !ql && selNorm && all.find((j) => normUrl(j.url) === selNorm);
   if (chosen) rows = [chosen, ...rows.filter((j) => j !== chosen)];
-  return rows.length ? rows.map((j) => `<button type="button" class="pick ${j.url === selected ? "on" : ""}" data-pick="${esc(j.url)}"><span class="radio"></span><span class="t"><b>${esc(j.company)} · ${esc(j.role)}</b><span>${esc(j.note)}</span></span></button>`).join("")
+  return rows.length ? rows.map((j) => `<button type="button" class="pick ${normUrl(j.url) === selNorm ? "on" : ""}" data-pick="${esc(j.url)}"><span class="radio"></span><span class="t"><b>${esc(j.company)} · ${esc(j.role)}</b><span>${esc(j.note)}</span></span></button>`).join("")
     : `<div class="empty" style="padding:16px">No job matches “${esc(q)}”</div>`;
 }
 
@@ -1253,11 +1608,11 @@ function openDialog(a, presetUrl) {
     <div class="dlg-head"><span class="ic">${ic(a.icon)}</span><div><h2>${esc(a.label)}</h2><p>${esc(a.desc)}</p></div></div>
     <div class="dlg-body">
     ${a.input ? (() => {
-      const jobs = knownJobs();
+      const jobs = knownJobs(a.repo);
       const sel = presetUrl || jobs[0]?.url || "";
       return `${jobs.length ? `<div class="picker"><span class="lbl">Pick a job${presetUrl ? "" : " (newest is selected)"}</span>
         <label class="search">${ic("search")}<input id="dlgFind" placeholder="Search ${jobs.length} jobs by company or role…" autocomplete="off"></label>
-        <div class="list" id="dlgList">${pickerRows("", sel)}</div></div><div class="or">or paste any other job link</div>` : ""}
+        <div class="list" id="dlgList">${pickerRows("", sel, a.repo)}</div></div><div class="or">or paste any other job link</div>` : ""}
         <input id="dlgUrl" type="url" placeholder="https://jobs.example.com/123" value="${esc(sel)}" autocomplete="off">`;
     })() : ""}
     <div class="err-text" id="dlgErr"></div>
@@ -1269,7 +1624,7 @@ function openDialog(a, presetUrl) {
   if (a.input) {
     $("#dlgList")?.querySelector(".pick.on")?.scrollIntoView({ block: "nearest" });
     $("#dlgList")?.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (!b) return; $("#dlgUrl").value = b.dataset.pick; $("#dlgErr").textContent = ""; $("#dlgList").querySelectorAll(".pick").forEach((x) => x.classList.toggle("on", x === b)); });
-    $("#dlgFind")?.addEventListener("input", (e) => { $("#dlgList").innerHTML = pickerRows(e.target.value, $("#dlgUrl").value); });
+    $("#dlgFind")?.addEventListener("input", (e) => { $("#dlgList").innerHTML = pickerRows(e.target.value, $("#dlgUrl").value, a.repo); });
     $("#dlgUrl").addEventListener("input", () => $("#dlgList")?.querySelectorAll(".pick").forEach((x) => x.classList.toggle("on", x.dataset.pick === $("#dlgUrl").value)));
   }
   $("#dlgGo").onclick = (e) => {
@@ -1339,10 +1694,25 @@ function openDrawer(id) {
   updateDrawerHead();
   const live = STATE.jobs.find((x) => x.id === id);
   if (live && LIVE.includes(live.status)) {
+    let opens = 0;
+    const seenEvents = new Map();
+    let replayBudget = new Map();
     es = new EventSource(`/api/stream?id=${encodeURIComponent(id)}&token=${TOKEN}`);
-    es.onmessage = (m) => addMsg(JSON.parse(m.data));
-    es.addEventListener("state", () => refresh().then(updateDrawerHead));
-    es.addEventListener("end", () => { es.close(); es = null; refresh().then(updateDrawerHead); });
+    es.onopen = () => {
+      opens++;
+      if (opens > 1) replayBudget = new Map(seenEvents);
+    };
+    es.onmessage = (m) => {
+      const ev = JSON.parse(m.data);
+      const key = `${ev.t ?? ""}|${ev.kind ?? ""}|${ev.line ?? ""}`;
+      const rem = replayBudget.get(key) || 0;
+      if (rem > 0) { replayBudget.set(key, rem - 1); return; }
+      seenEvents.set(key, (seenEvents.get(key) || 0) + 1);
+      addMsg(ev);
+    };
+    es.addEventListener("state", () => refresh(true).then(updateDrawerHead));
+    es.addEventListener("end", () => { es?.close(); es = null; refresh(true).then(updateDrawerHead); });
+    es.onerror = () => { if (es && es.readyState === EventSource.CLOSED) es = null; };
   } else {
     fetch(`/api/log?id=${encodeURIComponent(id)}`, { headers: H }).then((r) => (r.ok ? r.text() : "")).then((t) => {
       for (const raw of t.split(/\n(?=\[\w+\] )/)) { const m = raw.match(/^\[(\w+)\] ([\s\S]*)$/); if (m) addMsg({ kind: m[1], line: m[2].replace(/\n    /g, "\n").replace(/\n$/, "") }); }
@@ -1359,7 +1729,21 @@ function quickReplies(j) {
   return ["Yes", "No", "I'm not sure — what do you recommend?"];
 }
 function updateDrawerHead() {
-  const j = drawerJob && findJob(drawerJob); if (!j) return;
+  const j = drawerJob && findJob(drawerJob);
+  if (!j) {
+    if (drawerJob) {
+      $("#dRepo").textContent = "Run";
+      $("#dTitle").textContent = `Run ${drawerJob}`;
+      $("#dMeta").textContent = "Run details not in recent history";
+      $("#dProg").style.visibility = "hidden";
+      $("#dStatus").innerHTML = "";
+      $("#dStop").style.display = "none";
+      $("#dFinish").style.display = "none";
+      $("#dWait").classList.remove("show");
+      $("#composer").classList.remove("show");
+    }
+    return;
+  }
   const working = ["running", "stopping", "finishing"].includes(j.status);
   const waiting = j.status === "waiting";
   $("#dRepo").textContent = REPO[j.repo] + (j.kind === "claude" ? " · conversation with Claude" : j.kind === "cvbuild" ? " · CV build (one AI step)" : " · script");
@@ -1407,13 +1791,13 @@ async function sendReply(text) {
   text = (text ?? $("#replyBox").value).trim();
   if (!text || !drawerJob) return;
   const id = drawerJob;
-  const hadStream = !!es;
+  const hadStream = !!(es && es.readyState !== EventSource.CLOSED);
   $("#sendBtn").disabled = true;
   const r = await fetch("/api/reply", { method: "POST", headers: H, body: JSON.stringify({ jobId: id, text }) });
   const d = await r.json();
   if (!r.ok) { toast(d.error); $("#sendBtn").disabled = false; return; }
   $("#replyBox").value = "";
-  await refresh();
+  await refresh(true);
   if (!hadStream) openDrawer(id); else updateDrawerHead(); // a resumed conversation gets a fresh live stream
 }
 
@@ -1425,7 +1809,7 @@ async function stop(body) {
 
 // ---------- Events ----------
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle]");
+  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-scrapeall],[data-retry],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle]");
   if (!t || t.closest("a")) return;
   const d = t.dataset;
   if (d.nav) go(d.nav);
@@ -1436,7 +1820,12 @@ document.addEventListener("click", (e) => {
   else if (d.fresh) { ui.opsFresh = d.fresh; render(true); }
   else if (d.where) { ui.opsWhere = d.where; render(true); }
   else if (d.slall) { ui.slAll = !ui.slAll; render(true); }
-  else if ("usagerefresh" in d) { USAGE = null; usageAt = 0; render(true); }
+  else if (d.scrapeall) { ui.scrapeAll = !ui.scrapeAll; render(true); }
+  else if (d.retry === "profile") { profileError = null; render(true); loadProfile(); }
+  else if (d.retry === "usage") { usageError = null; render(true); loadUsage(); }
+  else if (d.retry === "providers") { providersError = null; render(true); loadProviders(); }
+  else if (d.retry === "firecrawl") { fcError = null; render(true); loadFirecrawl(); }
+  else if ("usagerefresh" in d) { USAGE = null; usageAt = 0; usageError = null; render(true); }
   else if (d.pftype) { ui.pf.type = d.pftype; render(true); }
   else if (d.pfview) { ui.pf.view = d.pfview; render(true); }
   else if ("pfcancel" in d) { Object.assign(ui.pf, { title: "", detail: "", employer: "", date: "", tools: "", editing: null }); render(true); }
@@ -1457,10 +1846,33 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; render(true); }
+  if (e.target.id === "scrapeUrl") ui.scrapeUrl = e.target.value;
+  if (e.target.id === "pvName") ui.pvName = e.target.value;
+  if (e.target.id === "pvUrl") ui.pvUrl = e.target.value;
+  if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value;
+  if (e.target.dataset?.fc) ui[e.target.dataset.fc] = e.target.value;
+});
+document.addEventListener("change", (e) => {
+  if (e.target.id === "scrapeBrowser") ui.scrapeBrowser = e.target.checked;
+  if (e.target.id === "scrapeFirecrawl") ui.scrapeFirecrawl = e.target.checked;
+  if (e.target.id === "pvCat") ui.pvCat = e.target.value;
+  if (e.target.id === "scrapeUrl") ui.scrapeUrl = e.target.value;
+  if (e.target.id === "pvName") ui.pvName = e.target.value;
+  if (e.target.id === "pvUrl") ui.pvUrl = e.target.value;
   if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value;
 });
-document.addEventListener("change", (e) => { if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value; });
 document.addEventListener("click", (e) => {
+  if (e.target.closest("#fcSaveBtn")) saveFirecrawlConfig(false);
+  if (e.target.closest("#fcClearBtn")) saveFirecrawlConfig(true);
+  if (e.target.closest("#fcTestBtn")) testFirecrawl();
+  if (e.target.closest("#fcAutoSetupBtn")) startLocalFirecrawlSetup();
+  const fcTab = e.target.closest("[data-fctab]");
+  if (fcTab) { ui.fcTab = fcTab.dataset.fctab; render(true); }
+  const fcCopy = e.target.closest("[data-fccopy]");
+  if (fcCopy) {
+    const code = FC_COMMANDS[ui.fcTab]?.[+fcCopy.dataset.fccopy]?.code || "";
+    if (code) navigator.clipboard?.writeText(code).then(() => toast("Copied setup commands")).catch(() => toast("Copy failed — select text manually"));
+  }
   if (e.target.closest("#pfSave")) saveProfileForm();
   if (e.target.closest("#scrapeBtn")) {
     const url = ($("#scrapeUrl")?.value || "").trim();
@@ -1468,8 +1880,8 @@ document.addEventListener("click", (e) => {
     scrapeFromUrl(url, $("#scrapeBrowser")?.checked !== false, $("#scrapeFirecrawl")?.checked !== false);
   }
   if (e.target.closest("#pvAddBtn")) {
-    providerOp("add", { name: $("#pvName")?.value, url: $("#pvUrl")?.value, category: $("#pvCat")?.value })
-      .then(() => toast("Provider added"))
+    providerOp("add", { name: $("#pvName")?.value ?? ui.pvName, url: $("#pvUrl")?.value ?? ui.pvUrl, category: $("#pvCat")?.value ?? ui.pvCat })
+      .then(() => { ui.pvName = ""; ui.pvUrl = ""; render(true); toast("Provider added"); })
       .catch((er) => toast(er.message));
   }
   const pvScrape = e.target.closest("[data-pvscrape]");
@@ -1484,13 +1896,19 @@ document.addEventListener("click", (e) => {
   if (pvDel) providerOp("remove", { id: pvDel.dataset.pvdel }).then(() => toast("Provider removed")).catch((er) => toast(er.message));
   const pvQ = e.target.closest("[data-pvqueue]");
   if (pvQ) {
+    pvQ.disabled = true;
     fetch("/api/queue-job", { method: "POST", headers: H, body: JSON.stringify({ url: pvQ.dataset.pvqueue, title: pvQ.dataset.pvtitle }) })
-      .then((r) => r.json())
-      .then((d) => { toast(d.duplicate ? "Already in career-ops pipeline" : "Added to career-ops pipeline"); refresh(); })
-      .catch((er) => toast(er.message));
+      .then(async (r) => {
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || `Couldn't queue job (HTTP ${r.status})`);
+        toast(d.duplicate ? "Already in career-ops pipeline" : "Added to career-ops pipeline");
+        refresh(true);
+      })
+      .catch((er) => toast(er.message || "Couldn't queue job"))
+      .finally(() => { pvQ.disabled = false; });
   }
   const sk = e.target.closest("[data-skip],[data-unskip]");
-  if (sk) { sk.disabled = true; skipJob({ ...sk.dataset }, !!sk.dataset.unskip); }
+  if (sk) { sk.disabled = true; skipJob({ ...sk.dataset }, !!sk.dataset.unskip, sk); }
   const u = e.target.closest("[data-undofact]");
   if (u) {
     fetch("/api/profile/remove", { method: "POST", headers: H, body: JSON.stringify({ id: u.dataset.undofact }) }).then((r) => {
@@ -1522,20 +1940,33 @@ document.addEventListener("mouseover", (e) => { const t = e.target.closest("[dat
 document.addEventListener("mousemove", (e) => { if (tip.style.opacity === "1") { tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = e.clientY + 16 + "px"; } });
 
 // ---------- Polling ----------
-async function refresh() {
-  try {
-    const r = await fetch("/api/state", { headers: H });
-    if (r.status === 403) return location.reload(); // server restarted with a new key: reload to pick it up
-    if (!r.ok) throw 0;
-    STATE = await r.json();
-    if (BESTCV?.running && !running().some((j) => j.id === BESTCV.running)) loadProfile();
-    else if (page === "profile" && !BESTCV?.running && running().some((j) => j.actionId === "aio-best-cv")) loadProfile();
-    render();
-    if (drawerJob) updateDrawerHead();
-  } catch {
-    $("#main").innerHTML = `<div class="card empty" style="margin-top:40px"><div class="ic">${ic("x")}</div><h3>The dashboard server isn't running</h3>Start it in a terminal, then refresh this page:<pre style="margin-top:10px"><code>bun run start</code></pre></div>`;
-    lastSig = "";
+let refreshInFlight = null, refreshQueued = false;
+async function refresh(eager = false) {
+  if (refreshInFlight) {
+    if (eager) refreshQueued = true;
+    return refreshInFlight;
   }
+  refreshInFlight = (async () => {
+    try {
+      const prevFcRunning = running().some((j) => j.actionId === "firecrawl-local-setup");
+      const r = await fetch("/api/state", { headers: H });
+      if (r.status === 403) return location.reload(); // server restarted with a new key: reload to pick it up
+      if (!r.ok) throw 0;
+      STATE = await r.json();
+      if (prevFcRunning && !running().some((j) => j.actionId === "firecrawl-local-setup")) loadFirecrawl(true);
+      if (BESTCV?.running && !running().some((j) => j.id === BESTCV.running)) loadProfile();
+      else if (page === "profile" && !BESTCV?.running && running().some((j) => j.actionId === "aio-best-cv")) loadProfile();
+      render();
+      if (drawerJob) updateDrawerHead();
+    } catch {
+      $("#main").innerHTML = `<div class="card empty" style="margin-top:40px"><div class="ic">${ic("x")}</div><h3>The dashboard server isn't running</h3>Start it in a terminal, then refresh this page:<pre style="margin-top:10px"><code>bun run start</code></pre></div>`;
+      lastSig = "";
+    } finally {
+      refreshInFlight = null;
+      if (refreshQueued) { refreshQueued = false; await refresh(); }
+    }
+  })();
+  return refreshInFlight;
 }
 
 (async () => {
@@ -1550,6 +1981,7 @@ async function refresh() {
     syncModelSelect();
   } catch {}
   loadProviders();
+  loadFirecrawl();
   await refresh();
   loadProfile();
   setInterval(refresh, 3000);

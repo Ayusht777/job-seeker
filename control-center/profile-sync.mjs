@@ -43,13 +43,14 @@ export function createProfileStore({ dir, repos }) {
     const k = lines.findIndex((l, x) => x > j && l.trim() !== "");
     return k > 0 && headingLevel(lines[k]) > 0 && headingLevel(lines[k]) <= lvl;
   };
+  const plainHeading = (line) => String(line || "").replace(/\[([^\]\n]*)\]\{[^}\n]*\}/g, "$1").replace(/\*\*/g, "").replace(/__(?!\s)(.+?)(?<!\s)__/g, "$1");
   // [start, end) of the section whose heading matches `re`; end is the next heading at the same or higher level.
   function findSection(lines, re, { within } = {}) {
     let from = 0, to = lines.length;
     if (within) { const w = findSection(lines, within); if (!w) return null; [from, to] = w; }
     for (let i = from; i < to; i++) {
       const lvl = headingLevel(lines[i]);
-      if (lvl && re.test(lines[i])) {
+      if (lvl && re.test(plainHeading(lines[i]))) {
         let j = i + 1;
         while (j < to && !(headingLevel(lines[j]) && headingLevel(lines[j]) <= lvl) && !opensSection(lines, j, lvl)) j++;
         return [i, j];
@@ -89,7 +90,12 @@ export function createProfileStore({ dir, repos }) {
     }
     const created = wrap([place.create.heading, "", ...body]);
     const before = place.create.before && findSection(lines, place.create.before, { within: place.within });
-    insertAt(lines, before ? before[0] : (wasAt >= 0 ? wasAt : lines.length), created);
+    if (before) { insertAt(lines, before[0], created); return lines.join("\n"); }
+    const withinSec = place.within && findSection(lines, place.within);
+    if (withinSec) { insertAt(lines, withinSec[1], created); return lines.join("\n"); }
+    const fallbackHeading = place.create.fallbackHeading ? wrap([place.create.fallbackHeading, "", ...body]) : created;
+    const fallbackBefore = place.create.fallbackBefore && findSection(lines, place.create.fallbackBefore);
+    insertAt(lines, fallbackBefore ? fallbackBefore[0] : (wasAt >= 0 ? wasAt : lines.length), fallbackHeading);
     return lines.join("\n");
   }
 
@@ -100,12 +106,22 @@ export function createProfileStore({ dir, repos }) {
   const sentence = (t) => (t && !/[.!?]$/.test(t) ? `${t}.` : t);
   const toolsBit = (f) => (clean(f.tools) ? ` Tools: ${clean(f.tools)}` : "");
 
+  const EXP_SECTION_RE = /^##\s+(?:(?:Work|Professional|Career|Employment)\s+)?Experience\b/i;
+  function extractEmployerFromHeading(line) {
+    const raw = clean(plainHeading(line).replace(/^###\s+/, ""));
+    if (!raw) return "";
+    const stripDateTail = (s) => clean(s.replace(/\s*\([^)]*(?:\d{4}|present|current)[^)]*\)\s*$/i, ""));
+    if (/\s+\|\s+/.test(raw)) return stripDateTail(raw.split(/\s+\|\s+/)[1] || raw.split(/\s+\|\s+/)[0]);
+    if (/\s+(?:---|--|—|–)\s+/.test(raw)) return stripDateTail(raw.split(/\s+(?:---|--|—|–)\s+/)[0]);
+    if (/\s+-\s+/.test(raw)) return stripDateTail(raw.split(/\s+-\s+/)[1] || raw.split(/\s+-\s+/)[0]);
+    return stripDateTail(raw);
+  }
   function employersFromCv() {
     const cv = read(FILES.opsCv.path) || "";
-    const lines = cv.split("\n");
-    const sec = findSection(lines, /^##\s+(Work )?Experience/i);
+    const lines = cv.replace(/\r\n/g, "\n").split("\n");
+    const sec = findSection(lines, EXP_SECTION_RE);
     if (!sec) return [];
-    return lines.slice(sec[0] + 1, sec[1]).filter((l) => /^###\s/.test(l)).map((l) => clean(l.replace(/^###\s+/, "").split(/\s+--\s+|\s+—\s+|\s+\|\s+/)[0]));
+    return lines.slice(sec[0] + 1, sec[1]).filter((l) => /^###\s/.test(l)).map(extractEmployerFromHeading).filter(Boolean);
   }
 
   // Returns [{ file, key, body, place }] for the current set of facts.
@@ -140,9 +156,12 @@ export function createProfileStore({ dir, repos }) {
       if (!emp) continue;
       const items = exp.filter((f) => clean(f.employer).toLowerCase() === emp.toLowerCase());
       const esc = emp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const secRe = new RegExp(`^###\\s+(?:.*?(?<![a-z0-9]))?${esc}(?![a-z0-9])`, "i");
       const body = items.map((f) => `- ${clean(f.detail || f.title)}`);
-      out.push({ file: "opsCv", key: `exp-${slug(emp)}`, place: { section: new RegExp(`^###\\s+${esc}\\b`, "i"), within: /^##\s+(Work )?Experience/i }, body });
-      out.push({ file: "aioProfile", key: `exp-${slug(emp)}`, place: { section: new RegExp(`^###\\s+.*\\b${esc}\\b`, "i"), within: /^##\s+Professional Experience/i }, body });
+      out.push({ file: "opsCv", key: `exp-${slug(emp)}`,
+        place: { section: secRe, within: EXP_SECTION_RE, create: { heading: `### ${emp}`, fallbackHeading: `## Experience\n\n### ${emp}`, fallbackBefore: /^##\s+(?:Independent\s+)?Projects|^##\s+(?:Technical\s+)?Skills|^##\s+(?:Education|Publications|Awards|References)/i } }, body });
+      out.push({ file: "aioProfile", key: `exp-${slug(emp)}`,
+        place: { section: secRe, within: EXP_SECTION_RE, create: { heading: `### ${emp}`, fallbackHeading: `## Professional Experience\n\n### ${emp}`, fallbackBefore: /^##\s+(?:Independent\s+)?Projects|^##\s+Technical\s+Skills|^##\s+(?:Publications|Awards|References)/i } }, body });
     }
     // Other facts (not CV material: notice period, preferences, availability…)
     const other = by("other");
@@ -216,16 +235,22 @@ export function createProfileStore({ dir, repos }) {
     }
     return [...out];
   }
+  function hasSkill(text, skill) {
+    const s = clean(skill);
+    if (!s) return false;
+    const plain = String(text || "").replace(/[*`]/g, "");
+    const esc = s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    return new RegExp(`(?<![a-z0-9_])${esc}(?![a-z0-9_+#])`, "i").test(plain);
+  }
   function skillGaps() {
-    const n = (t) => String(t).toLowerCase().replace(/[^a-z0-9+#]/g, "");
     const cv = read(FILES.opsCv.path) || "", p01 = read(FILES.aioProfile.path) || "", cl = read(FILES.aioClaude.path) || "";
     // Text each tool can see, including skills already added through the dashboard.
-    const opsAll = n(cv), aioAll = n(p01 + cl);
+    const opsAll = cv, aioAll = `${p01}\n${cl}`;
     const ops = skillsIn(sectionText(cv, /^##\s+Skills/i));
     const aio = skillsIn(sectionText(p01, /^##\s+Technical Skills/i) + "\n" + sectionText(cl, /^###\s+Technical Skills/i));
     return {
-      onlyAio: aio.filter((x) => !opsAll.includes(n(x))),
-      onlyOps: ops.filter((x) => !aioAll.includes(n(x))),
+      onlyAio: aio.filter((x) => !hasSkill(opsAll, x)),
+      onlyOps: ops.filter((x) => !hasSkill(aioAll, x)),
     };
   }
 
@@ -250,8 +275,8 @@ export function createProfileStore({ dir, repos }) {
       const same = (x) => x.type === f.type && (f.type === "experience" ? n(x.employer) === n(f.employer) && n(x.detail) === n(f.detail) : n(x.title) === n(f.title));
       if (facts.some(same)) return { added: null, label };
       if (f.type === "skill") {
-        const cv = n(noBlocks(read(FILES.opsCv.path))), aio = n(noBlocks(read(FILES.aioProfile.path)) + noBlocks(read(FILES.aioClaude.path)));
-        if (cv.includes(n(f.title)) && aio.includes(n(f.title))) return { added: null, label };
+        const cv = noBlocks(read(FILES.opsCv.path)), aio = `${noBlocks(read(FILES.aioProfile.path))}\n${noBlocks(read(FILES.aioClaude.path))}`;
+        if (hasSkill(cv, f.title) && hasSkill(aio, f.title)) return { added: null, label };
       }
       const fact = { id: crypto.randomUUID(), ...f, addedAt: new Date().toISOString(), source };
       facts.push(fact);

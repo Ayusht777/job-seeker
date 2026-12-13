@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
-const noComments = (t) => t.replace(/<!--[\s\S]*?-->\n?/g, "");
+const noComments = (t) => t.replace(/<!--(?!\s*\/?job-search-control:)[\s\S]*?-->\n?/g, "");
 
 // Keep only the `## ` sections of a markdown file whose titles match / don't match.
 function sections(md, { from, drop } = {}) {
@@ -85,34 +85,59 @@ const run = (cmd, args, cwd, timeoutMs) => new Promise((resolve) => {
   p.on("error", (e) => { clearTimeout(t); resolve({ code: -1, out: String(e.message) }); });
 });
 
-// Compiles into a separate job name so a failed build never replaces the last good PDF.
+let buildSeq = 0;
+
+// Compiles into a separate PID-unique job name so a failed or concurrent build never replaces the last good PDF.
 export async function compileAndCheck(aioDir, tex, { email, phone }) {
   const cv = path.join(aioDir, "cv");
-  fs.writeFileSync(path.join(cv, "main_best.build.tex"), tex);
-  const c = await run("lualatex", ["-interaction=nonstopmode", "-halt-on-error", "main_best.build.tex"], cv, 180000);
-  const log = read(path.join(cv, "main_best.build.log")) || c.out;
+  const stem = `main_best.build.${process.pid}.${++buildSeq}`;
+  const cleanBuildFiles = () => {
+    for (const ext of ["tex", "pdf", "log", "aux", "out"]) fs.rmSync(path.join(cv, `${stem}.${ext}`), { force: true });
+  };
+  fs.writeFileSync(path.join(cv, `${stem}.tex`), tex);
+  const c = await run("lualatex", ["-interaction=nonstopmode", "-halt-on-error", `${stem}.tex`], cv, 180000);
+  const log = read(path.join(cv, `${stem}.log`)) || c.out;
   const pages = +((log.match(/Output written on .*?\((\d+) pages?/) || [])[1] || 0);
   if (!pages) {
     const errs = log.split("\n").map((l, i, a) => (l.startsWith("!") ? a.slice(i, i + 4).join("\n") : null)).filter(Boolean).slice(0, 3).join("\n---\n");
+    cleanBuildFiles();
     return { ok: false, stage: "compile", problem: `LaTeX did not compile:\n${errs || log.slice(-1500)}` };
   }
-  if (pages !== 2) return { ok: false, stage: "pages", pages, problem: `The PDF has ${pages} page(s); it must be exactly 2. ${pages > 2 ? "Cut the weakest content as the rules describe." : "Add back relevant content so page 2 is used properly."}` };
+  if (pages !== 2) {
+    cleanBuildFiles();
+    return { ok: false, stage: "pages", pages, problem: `The PDF has ${pages} page(s); it must be exactly 2. ${pages > 2 ? "Cut the weakest content as the rules describe." : "Add back relevant content so page 2 is used properly."}` };
+  }
   // Free fill check: page 2 should carry at least half as many text lines as page 1.
-  const lines = async (pg) => ((await run("pdftotext", ["-layout", "-f", String(pg), "-l", String(pg), "main_best.build.pdf", "-"], cv, 30000)).out.split("\n").filter((l) => l.trim()).length);
-  const [p1, p2] = [await lines(1), await lines(2)];
-  if (p1 && p2 < p1 * 0.5) return { ok: false, stage: "fill", pages, problem: `Page 2 is only about ${Math.round((p2 / p1) * 100)}% as full as page 1 (${p2} vs ${p1} text lines). Use the space: add back relevant content from the sources (more achievement detail, remaining projects, freelance work) so page 2 is at least half full — while staying at exactly 2 pages.` };
-  const args = ["tools/verify_pdf.py", "cv/main_best.build.pdf", "--pages", "2", "--ascii-dates"];
+  const pageText = async (pg) => {
+    const r = await run("pdftotext", ["-layout", "-f", String(pg), "-l", String(pg), `${stem}.pdf`, "-"], cv, 30000);
+    if (r.code !== 0) return { ok: false, problem: `pdftotext failed (exit ${r.code}): ${r.out.trim().slice(0, 300)}` };
+    return { ok: true, lines: r.out.split("\n").filter((l) => l.trim()).length };
+  };
+  const [t1, t2] = [await pageText(1), await pageText(2)];
+  if (!t1.ok || !t2.ok) {
+    cleanBuildFiles();
+    return { ok: false, stage: "pdftotext", pages, problem: t1.ok ? t2.problem : t1.problem };
+  }
+  const [p1, p2] = [t1.lines, t2.lines];
+  if (p1 && p2 < p1 * 0.5) {
+    cleanBuildFiles();
+    return { ok: false, stage: "fill", pages, problem: `Page 2 is only about ${Math.round((p2 / p1) * 100)}% as full as page 1 (${p2} vs ${p1} text lines). Use the space: add back relevant content from the sources (more achievement detail, remaining projects, freelance work) so page 2 is at least half full — while staying at exactly 2 pages.` };
+  }
+  const args = ["tools/verify_pdf.py", `cv/${stem}.pdf`, "--pages", "2", "--ascii-dates"];
   if (email) args.push("--contains", email);
   if (phone) args.push("--contains", phone);
   const v = await run("python3", args, aioDir, 60000);
-  if (v.code !== 0) return { ok: false, stage: "ats", pages, problem: `The ATS text check failed:\n${v.out.trim().slice(0, 1500)}` };
+  if (v.code !== 0) {
+    cleanBuildFiles();
+    return { ok: false, stage: "ats", pages, problem: `The ATS text check failed:\n${v.out.trim().slice(0, 1500)}` };
+  }
   // Promote the build to main_best.*, keeping the previous version as main_best.prev.*.
   for (const ext of ["tex", "pdf"]) {
     const cur = path.join(cv, `main_best.${ext}`);
     if (fs.existsSync(cur)) fs.copyFileSync(cur, path.join(cv, `main_best.prev.${ext}`));
-    fs.renameSync(path.join(cv, `main_best.build.${ext}`), cur);
+    fs.renameSync(path.join(cv, `${stem}.${ext}`), cur);
   }
-  fs.renameSync(path.join(cv, "main_best.build.log"), path.join(cv, "main_best.log"));
-  for (const ext of ["aux", "out"]) fs.rmSync(path.join(cv, `main_best.build.${ext}`), { force: true });
+  if (fs.existsSync(path.join(cv, `${stem}.log`))) fs.renameSync(path.join(cv, `${stem}.log`), path.join(cv, "main_best.log"));
+  for (const ext of ["aux", "out"]) fs.rmSync(path.join(cv, `${stem}.${ext}`), { force: true });
   return { ok: true, pages, fill: Math.round((p2 / p1) * 100), check: v.out.trim() };
 }
