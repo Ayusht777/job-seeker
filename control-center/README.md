@@ -3,7 +3,7 @@
 One dashboard for both `ai-job-search` and `career-ops`.
 
 ```bash
-node control-center/server.mjs   # run from the repo folder
+bun run start   # run from the repo folder (or: bun run control-center/server.mjs)
 open http://localhost:4600
 ```
 
@@ -11,7 +11,8 @@ Pages:
 - **Overview**: what's running right now, a suggested next step, your progress (Search → Shortlist →
   Review → Apply → Interview) and charts.
 - **career-ops**: start a job search, let AI review jobs, and browse or filter the jobs waiting for review.
-- **ai-job-search**: let Claude find, rank and apply to jobs; see your shortlist.
+- **ai-job-search**: let AI find, rank and apply to jobs; see your shortlist.
+- **Providers**: manage third-party job providers (`control-center/providers.json`) and scrape jobs from any URL using a 3-tier pipeline (direct HTTP/ATS JSON API → local `agent-browser` → Firecrawl fallback), then queue jobs straight into `career-ops/data/pipeline.md`.
 - **Skip a job**: the Skip button (✕) on any job hides it from the shortlist, the job lists and the job picker. Skipped jobs are listed under each list with "Bring back". They are saved in `control-center/skipped.json`. A skipped job that ai-job-search knows (matched by its link, whichever tool you skipped it in) is also set to status `skipped` in `ai-job-search/job_scraper/seen_jobs.json`, so `/rank` never scores it, even with `--all`. "Bring back" restores its previous status. A skipped job in career-ops' list moves from Pending to Processed in `career-ops/data/pipeline.md` as `- [x] … | SKIP (skipped by candidate in the dashboard DATE)`, career-ops' own format for a declined job, so its pipeline review never picks it and its scanner never re-adds it. "Bring back" moves the original line back to the end of Pending. Before each change the dashboard keeps a backup of the file it changes in `control-center/backups/` (last 5 of each), and it never overwrites a file that changed while it was working; it retries a minute later.
 - **Activity**: every run started here (click one to re-read it), plus scripts running in your terminals.
 
@@ -53,9 +54,7 @@ skipped. Conversations in your own terminal aren't captured — add those facts 
 - **AI usage** page: estimated cost per task and per session, read locally from Claude Code's session files
   (`~/.claude/projects/…`) for both tools, including Terminal sessions. API-price estimates; on a plan,
   read them as relative usage.
-- **AI model** (sidebar): *Smart* runs find jobs, rank, review job list, scan, upskill and both form fillers
-  on Sonnet 5.5, and keeps your Claude Code default (Opus) for single-job reviews and CV & letter.
-  *Always Opus* / *Always Sonnet* override it. Rank and scan run at medium effort.
+- **AI model** (sidebar): populated dynamically from the connected provider (`agy models` for Antigravity `agy`, or `opus`/`sonnet`/`haiku` for Claude Code). *Smart* picks a fast/medium connected model for routine steps (finding, ranking, scans, upskill, form filling) and a high-capability connected model for single-job reviews and CV & letter. Choosing a specific connected model overrides it. Rank and scan run at medium effort.
 - Form fillers run in lean mode: no screenshots (one small one only if a field can't be checked
   otherwise), no reading CV sources or old transcripts, long files searched rather than read whole.
 - These apply to dashboard runs only; Terminal sessions use your Claude Code settings.

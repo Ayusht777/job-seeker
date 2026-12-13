@@ -99,6 +99,7 @@ const CLAUDE_MODELS = [
   { id: "haiku", label: "Haiku (lightest)" },
 ];
 let connectedModelsCache = null;
+let connectedModelsPending = null;
 
 function onPath(cmd) {
   const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
@@ -129,25 +130,28 @@ function parseAgyModelsOutput(raw) {
   for (const line of clean.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed || /fetching available models/i.test(trimmed)) continue;
-    const m = trimmed.match(/^([a-z0-9][a-z0-9._-]+)\s{2,}(.+)$/i);
+    const m = trimmed.match(/^([a-z0-9][a-z0-9._-]+)\s+(.+)$/i);
     if (m) models.push({ id: m[1].trim(), label: m[2].trim() });
   }
   return models;
 }
 
 function discoverConnectedModels(force = false) {
-  if (connectedModelsCache && !force) return connectedModelsCache;
+  if (connectedModelsCache?.length && !force) return Promise.resolve(connectedModelsCache);
   if (AGENT_PROVIDER !== "agy" || !onPath("agy")) {
     connectedModelsCache = CLAUDE_MODELS;
-    return connectedModelsCache;
+    return Promise.resolve(connectedModelsCache);
   }
-  return new Promise((resolve) => {
-    execFile("agy", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
-      const parsed = parseAgyModelsOutput(`${stdout || ""}\n${stderr || ""}`);
-      connectedModelsCache = parsed.length ? parsed : [];
-      resolve(connectedModelsCache);
+  if (connectedModelsPending && !force) return connectedModelsPending;
+  connectedModelsPending = new Promise((resolve) => {
+    execFile("agy", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      const parsed = parseAgyModelsOutput(stdout || "");
+      if (parsed.length) connectedModelsCache = parsed;
+      connectedModelsPending = null;
+      resolve(connectedModelsCache || []);
     });
   });
+  return connectedModelsPending;
 }
 
 function currentModelsSync() {
@@ -1236,4 +1240,5 @@ server.listen(PORT, HOST, () => {
   console.log(`Job Search Control Center → http://localhost:${PORT}`);
   console.log(`  watching ${REPOS.aio.dir}`);
   console.log(`  watching ${REPOS.ops.dir}`);
+  discoverConnectedModels().catch(() => {});
 });
