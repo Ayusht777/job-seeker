@@ -12,7 +12,7 @@ import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
-import { LOCAL_FIRECRAWL_DIR, detectPrereqs, getFirecrawlStatus, saveFirecrawlEnv, testFirecrawlConnection, writeLocalFirecrawlEnv } from "../lib/firecrawl.mjs";
+import { getFirecrawlStatus, saveFirecrawlEnv, testFirecrawlConnection } from "../lib/firecrawl.mjs";
 import {
   BASE_RESUME_DIR,
   APPS_DIR,
@@ -132,8 +132,6 @@ const ACTIONS = [
   { id: "aio-best-cv", repo: "aio", stage: "apply", icon: "file", label: "Build my best CV", kind: "cvbuild",
     desc: "Claude writes your strongest general 2-page CV from your current profile (including what you've added here) in one step; the dashboard compiles it to PDF and checks it. Updates it in place if it already exists." },
   { id: "aio-upskill-ai", model: "sonnet", repo: "aio", stage: "outcome", icon: "spark", label: "What skills should I learn?", kind: "claude", prompt: "/upskill", desc: "Claude compares your profile with the jobs you want and builds a learning plan." },
-  // Firecrawl — local Docker setup
-  { id: "firecrawl-local-setup", repo: "root", stage: "setup", icon: "globe", label: "Auto-setup Local Firecrawl (Docker)", kind: "cmd", desc: "Clones Firecrawl into local-firecrawl/, writes .env, runs docker compose up -d, and sets FIRECRAWL_URL=http://localhost:3002." },
 ];
 // Self-test conversation (only with CC_SELFTEST=1): cheap model, no tools, checks the chat round-trip.
 if (process.env.CC_SELFTEST) ACTIONS.push({ id: "selftest", repo: "ops", stage: "setup", icon: "spark", label: "Self-test", kind: "claude", model: process.env.CC_SELFTEST_MODEL || "haiku",
@@ -705,7 +703,6 @@ function startJob(action, { input, permissionMode, modelPref }) {
     logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }),
   };
   jobs.set(id, job);
-  if (action.id === "firecrawl-local-setup") { runFirecrawlLocalSetup(job); return job; }
   if (action.kind === "cvbuild") { runCvBuild(job, model); return job; }
   if (action.kind === "cmd") emit(job, `$ ${argv.join(" ")}   (in ${repo.name})`, "sys");
   else emit(job, rawPrompt, "you");
@@ -1871,14 +1868,6 @@ const server = http.createServer(async (req, res) => {
       const b = await body(req).catch(() => ({}));
       const r = await testFirecrawlConnection({ url: b.url, apiKey: b.apiKey });
       return json(res, 200, r);
-    }
-
-    if (req.method === "POST" && url.pathname === "/api/firecrawl-local-setup") {
-      const action = ACTIONS.find((a) => a.id === "firecrawl-local-setup");
-      const clash = [...jobs.values()].find((j) => ["running", "waiting"].includes(j.status) && j.actionId === action.id);
-      if (clash) return json(res, 409, { error: `"${action.label}" is already running`, jobId: clash.id });
-      const job = startJob(action, {});
-      return json(res, 200, { jobId: job.id });
     }
 
     if (req.method === "GET" && url.pathname === "/api/tools-config") {

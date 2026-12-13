@@ -1658,20 +1658,6 @@ async function testFirecrawl() {
     if (page === "providers") render(true);
   }
 }
-async function startLocalFirecrawlSetup() {
-  const live = running().find((j) => j.actionId === "firecrawl-local-setup");
-  if (live) return openDrawer(live.id);
-  const r = await fetch("/api/firecrawl-local-setup", { method: "POST", headers: H, body: "{}" });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    toast(d.error || "Couldn't start Local Firecrawl setup");
-    if (d.jobId) openDrawer(d.jobId);
-    return;
-  }
-  toast("Started: Auto-setup Local Firecrawl (Docker)");
-  await refresh();
-  openDrawer(d.jobId);
-}
 function renderFirecrawlCard() {
   if (!FIRECRAWL) {
     if (fcError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><button class="btn sm" data-retry="firecrawl">Retry</button></div><p class="small muted">${esc(fcError)}</p></div>`;
@@ -1679,49 +1665,29 @@ function renderFirecrawlCard() {
     return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><span class="small muted">Loading…</span></div></div>`;
   }
   const fc = FIRECRAWL;
-  const p = fc.prereqs || {};
-  const fcRunning = running().find((j) => j.actionId === "firecrawl-local-setup");
   const statusTag = fc.mode === "cloud"
     ? `<span class="tag ok">Cloud configured (${esc(fc.maskedKey)})</span>`
     : fc.mode === "local"
-      ? `<span class="tag ok">Local · ${esc(fc.url)}</span>`
+      ? `<span class="tag ok">Custom · ${esc(fc.url)}</span>`
       : `<span class="tag stopped">Not configured</span>`;
-  const preBadge = (name, ok) => `<span class="fc-pre ${ok ? "ok" : "miss"}"><span class="dot"></span>${esc(name)}</span>`;
-  const blocks = FC_COMMANDS[ui.fcTab] || FC_COMMANDS.linux;
-  const hasDocker = p.git && p.docker && p.compose;
   return `
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Firecrawl Setup</h2>${statusTag}</div>
-      <p class="sub">Configure a Firecrawl Cloud API key (<code>FIRECRAWL_API_KEY</code>) or run self-hosted local Firecrawl at <code>http://localhost:3002</code> with Docker.</p>
-      <div class="fc-prereqs">
-        ${preBadge("git", p.git)}${preBadge("docker", p.docker)}${preBadge("docker compose", p.compose)}${preBadge("rustc", p.rustc)}${preBadge("cargo", p.cargo)}${preBadge("C compiler (cc)", p.cc)}
-        ${fc.localDirExists ? `<span class="fc-pre ok"><span class="dot"></span>local-firecrawl/ present</span>` : ""}
-      </div>
+      <p class="sub">Optional: configure a Firecrawl Cloud API key (<code>FIRECRAWL_API_KEY</code>) or a custom <code>FIRECRAWL_URL</code>. Direct fetch and <code>agent-browser</code> work without Firecrawl or Docker.</p>
       <div class="pf-grid">
         <label class="field">FIRECRAWL_API_KEY
           <input id="fcApiKey" type="password" autocomplete="off" value="${esc(ui.fcApiKey)}" placeholder="${fc.hasApiKey ? `Saved (${esc(fc.maskedKey)}) — enter to replace` : "fc-..."}" data-fc="fcApiKey">
         </label>
         <label class="field">FIRECRAWL_URL <span class="help" style="display:inline">(optional; defaults to https://api.firecrawl.dev)</span>
-          <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl)}" placeholder="http://localhost:3002 or https://api.firecrawl.dev" data-fc="fcUrl">
+          <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl)}" placeholder="https://api.firecrawl.dev" data-fc="fcUrl">
         </label>
       </div>
       <div class="pf-actions">
         <button class="btn primary" id="fcSaveBtn" ${FC_SAVING ? "disabled" : ""}>${ic("check")}${FC_SAVING ? "Saving…" : "Save config"}</button>
         <button class="btn" id="fcTestBtn" ${FC_TESTING ? "disabled" : ""}>${ic("pulse")}${FC_TESTING ? "Testing…" : "Test connection"}</button>
         ${fc.configured ? `<button class="btn danger" id="fcClearBtn" ${FC_SAVING ? "disabled" : ""}>${ic("trash")}Clear</button>` : ""}
-        <span style="flex:1"></span>
-        <button class="btn ai" id="fcAutoSetupBtn">${fcRunning ? `<span class="dot busy" style="background:#fff"></span>Setup running · watch` : `${ic("globe")}Auto-setup Local Firecrawl (Docker)`}</button>
       </div>
-      ${!hasDocker ? `<div class="small muted" style="margin-top:8px">Docker auto-setup requires <code>git</code>, <code>docker</code>, and <code>docker compose</code>. See the OS / Rust / C-library commands below to install prerequisites.</div>` : ""}
       ${FC_TEST_RES ? `<div class="insight" style="margin-top:12px">${ic(FC_TEST_RES.ok ? "check" : "x")}<span><b style="color:${FC_TEST_RES.ok ? "var(--good-ink)" : "var(--crit)"}">${FC_TEST_RES.ok ? "Connected" : "Connection failed"}</b>${FC_TEST_RES.status ? ` (HTTP ${FC_TEST_RES.status})` : ""}: ${esc(FC_TEST_RES.message)}</span></div>` : ""}
-      <details style="margin-top:16px" ${!fc.configured ? "open" : ""}>
-        <summary style="cursor:pointer;font-weight:600;font-size:13.5px">Local Firecrawl Setup Commands (Linux, macOS, Windows + Rust &amp; C/C++ libraries)</summary>
-        <p class="small muted" style="margin:6px 0 10px">Firecrawl uses native Rust/C components (<code>html-to-markdown</code>, <code>playwright</code>, <code>pdf</code>, <code>bullmq</code> / Redis / Postgres). Install Docker + Compose for containerized setup, plus Rust (<code>rustup</code>, <code>cargo</code>) and C/C++ libraries if building native crates locally.</p>
-        <div class="seg">
-          ${[["linux", "Linux (Debian/Fedora/Arch)"], ["macos", "macOS (Homebrew + Xcode CLT)"], ["windows", "Windows (WSL2 / PowerShell)"]].map(([k, lbl]) => `<button type="button" data-fctab="${k}" class="${ui.fcTab === k ? "on" : ""}">${lbl}</button>`).join("")}
-        </div>
-        ${blocks.map((b, idx) => `<div class="fc-cmd"><div class="fc-cmd-head"><span>${esc(b.title)}</span><button type="button" class="btn sm" data-fccopy="${idx}">Copy</button></div><pre>${esc(b.code)}</pre></div>`).join("")}
-      </details>
     </div>`;
 }
 async function loadProviders() {
