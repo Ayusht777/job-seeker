@@ -1,0 +1,23 @@
+# The two tools are cloned here during setup (see SETUP.md); they hold your CV and applications
+/career-ops/
+/ai-job-search/
+
+# Personal data and runtime files written by the dashboard
+control-center/.token
+control-center/logs/
+control-center/runs.jsonl
+control-center/server.log
+control-center/server.out
+control-center/profile/
+control-center/skipped.json
+control-center/skipped.json.tmp
+control-center/providers.json
+control-center/backups/
+control-center/cvbuild/
+
+# Local tooling
+.claude/settings.local.json
+.playwright-mcp/
+.DS_Store
+*.mp4
+node_modules/
