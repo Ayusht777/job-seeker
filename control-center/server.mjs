@@ -256,6 +256,8 @@ async function getToolsConfig() {
       lightpandaTelemetry: process.env.LIGHTPANDA_DISABLE_TELEMETRY !== "false",
       usajobsEmail: process.env.USAJOBS_API_KEY ? (process.env.USAJOBS_EMAIL || "") : (process.env.USAJOBS_EMAIL || ""),
       hasUsajobsKey: !!process.env.USAJOBS_API_KEY,
+      freehireUrl: process.env.FREEHIRE_URL || "https://freehire.me",
+      hasFreehireToken: !!process.env.FREEHIRE_TOKEN,
       lightpandaInstalled: !!onPath("lightpanda"),
     },
   };
@@ -1487,6 +1489,797 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// ---------- JSON Resume export ----------
+// Maps the active base resume (plain text) plus the facts added in this app into
+// JSON Resume v1.0.0 (https://jsonresume.org/schema/). Only standard top-level
+// fields are emitted because the schema forbids additional properties at the root;
+// dashboard-only details live in meta["x-job-search-control"].
+
+const MONTH_NUM = { jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06", jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12" };
+
+function cleanText(v) {
+  return String(v ?? "").replace(/\s+/g, " ").trim();
+}
+
+// Free-text dates ("Jan 2020 – Present", "2019 - 2021", "2024-06") -> JSON Resume
+// ISO 8601 fragments (YYYY, YYYY-MM or YYYY-MM-DD).
+function jsonIsoRange(raw) {
+  const t = cleanText(raw);
+  if (!t) return {};
+  const out = [];
+  const re = /\b((?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\b|\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+((?:19|20)\d{2})\b|\b((?:19|20)\d{2})[-/](0?[1-9]|1[0-2])\b|\b((?:19|20)\d{2})\b/gi;
+  for (const m of t.matchAll(re)) {
+    if (m[1]) out.push(m[1]);
+    else if (m[2]) out.push(`${m[3]}-${MONTH_NUM[m[2].slice(0, 3).toLowerCase()]}`);
+    else if (m[4]) out.push(`${m[4]}-${String(Number(m[5])).padStart(2, "0")}`);
+    else if (m[6]) out.push(m[6]);
+  }
+  if (!out.length) return {};
+  if (out.length >= 2) return { startDate: out[0], endDate: out[1] };
+  return { startDate: out[0] };
+}
+
+// Certificates require a full date (YYYY-MM-DD) in the schema, so only pass exact dates.
+function jsonFullDate(raw) {
+  const m = cleanText(raw).match(/\b((?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\b/);
+  return m ? m[1] : "";
+}
+
+const ROLE_RE = /\b(engineer|developer|manager|analyst|intern|consultant|designer|lead|architect|scientist|director|officer|specialist|researcher|administrator|coordinator|associate|head|founder|owner|president|programmer|technician|strategist|accountant|marketer|editor|writer|teacher|professor)\b/i;
+const DEGREE_RE = /\b(B\.?Sc\.?|M\.?Sc\.?|B\.?A\.?|M\.?A\.?|Ph\.?D\.?|MBA|Bachelor(?:'s)?|Master(?:'s)?|Doctorate|Associate(?:'s)?|Diploma|Certificate|High School)\b/i;
+const DATE_PART = "(?:(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+)?(?:19|20)\\d{2}(?:[-/](?:0?[1-9]|1[0-2]))?";
+const DATE_RANGE_RE = new RegExp(`\\(?\\s*${DATE_PART}\\s*(?:[-–—]|to)\\s*(?:${DATE_PART}|present|current|now)\\s*\\)?`, "gi");
+const DATE_SINGLE_RE = new RegExp(`\\b(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])\\b|\\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\\.?\\s+(?:19|20)\\d{2}\\b|\\(?\\b${DATE_PART}\\b\\)?`, "gi");
+
+function stripResumeDates(raw) {
+  return cleanText(String(raw || "")
+    .replace(DATE_RANGE_RE, " ")
+    .replace(/\b(?:present|current|now)\b/gi, " ")
+    .replace(DATE_SINGLE_RE, " ")
+    .replace(/\(\s*\)/g, " ")
+    .replace(/^[\s|,–—-]+|[\s|,–—-]+$/g, ""));
+}
+
+function textLines(lines) {
+  return (lines || [])
+    .map((raw) => cleanText(String(raw || "").replace(/^[-•*]\s+/, "").replace(/[*_`~]/g, "")))
+    .filter(Boolean);
+}
+
+// Split the resume text into canonical sections using the same headings the ATS
+// check looks for (falls back to one "basics" bucket when there are no headings).
+function resumeSections(text) {
+  const sections = { basics: [] };
+  let current = "basics";
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const heading = cleanText(line.replace(/^#{1,6}\s*/, "").replace(/[*_`~]/g, "")).replace(/[:\s]+$/, "");
+    let kind = null;
+    if (line && heading && heading.length <= 64 && heading.split(/\s+/).length <= 6 && !/^[-•*]/.test(line)) {
+      for (const [name, re] of ATS_SECTION_PATTERNS) {
+        if (re.test(heading)) { kind = name; break; }
+      }
+    }
+    if (kind) {
+      current = kind;
+      sections[current] = sections[current] || [];
+      continue;
+    }
+    (sections[current] = sections[current] || []).push(raw);
+  }
+  return sections;
+}
+
+// Group resume lines into entries: a header line followed by prose and bullets.
+function groupResumeEntries(lines) {
+  const entries = [];
+  let cur = null;
+  for (const raw of lines || []) {
+    const line = String(raw || "").trim();
+    if (!line) continue;
+    const bullet = /^[-•*]\s+/.test(line);
+    const subheading = /^#{2,6}\s+/.test(line);
+    const text = cleanText(line.replace(/^#{1,6}\s+/, "").replace(/^[-•*]\s+/, "").replace(/[*_`~]/g, ""));
+    if (!text) continue;
+    const hasDate = /(?:(?:19|20)\d{2}|present|current|now)/i.test(text);
+    const headerLike = !bullet && (subheading || hasDate || (!cur && !entries.length));
+    if ((subheading && cur) || (headerLike && (!cur || cur.body.length || cur.bullets.length))) {
+      if (cur) entries.push(cur);
+      cur = { header: text, body: [], bullets: [] };
+    } else if (!cur) {
+      cur = { header: text, body: [], bullets: [] };
+    } else if (bullet) {
+      cur.bullets.push(text);
+    } else {
+      cur.body.push(text);
+    }
+  }
+  if (cur) entries.push(cur);
+  return entries;
+}
+
+function splitRoleAndCompany(raw) {
+  const title = cleanText(raw);
+  if (!title) return {};
+  const parts = title.split(/\s+\|\s+|\s+[–—]\s+|\s+-\s+/).map(cleanText).filter(Boolean);
+  if (parts.length >= 2) {
+    const firstIsRole = ROLE_RE.test(parts[0]);
+    const secondIsRole = ROLE_RE.test(parts[1]);
+    if (firstIsRole && !secondIsRole) return { position: parts[0], name: parts.slice(1).join(" - ") };
+    return { name: parts[0], position: parts.slice(1).join(" - ") };
+  }
+  const at = title.match(/^(.+?)\s+(?:at|@)\s+(.+)$/i);
+  if (at) return { position: cleanText(at[1]), name: cleanText(at[2]) };
+  if (ROLE_RE.test(title)) return { position: title, name: "" };
+  return { name: title };
+}
+
+function parseWorkSection(lines) {
+  return groupResumeEntries(lines).map((entry) => {
+    const combined = cleanText([entry.header, ...entry.body].join(" "));
+    const title = stripResumeDates(entry.header);
+    const item = { ...splitRoleAndCompany(title), ...jsonIsoRange(combined) };
+    const summary = stripResumeDates(entry.body.join(" "));
+    if (summary) item.summary = summary;
+    if (entry.bullets.length) item.highlights = entry.bullets;
+    return item;
+  }).filter((item) => item.name || item.position);
+}
+
+function parseEducationSection(lines) {
+  return groupResumeEntries(lines).map((entry) => {
+    const combined = cleanText([entry.header, ...entry.body].join(", "));
+    const title = stripResumeDates(combined);
+    const parts = title.split(/\s*\|\s*|\s*,\s*/).map(cleanText).filter(Boolean);
+    let institution = title, studyType = "", area = "";
+    if (parts.length >= 2) {
+      const degreeIndex = parts.findIndex((part) => DEGREE_RE.test(part));
+      if (degreeIndex >= 0 && degreeIndex < parts.length - 1) {
+        const degreePart = parts[degreeIndex];
+        institution = parts.slice(degreeIndex + 1).join(", ");
+        area = parts.slice(0, degreeIndex).join(", ");
+        const degreeMatch = degreePart.match(/^(B\.?Sc\.?|M\.?Sc\.?|B\.?A\.?|M\.?A\.?|Ph\.?D\.?|MBA|Bachelor(?:'s)?|Master(?:'s)?|Doctorate|Associate(?:'s)?|Diploma|Certificate|High School)\s*(?:in\s+|of\s+)?(.*)$/i);
+        if (degreeMatch) {
+          studyType = degreeMatch[1];
+          if (degreeMatch[2]) area = cleanText([area, degreeMatch[2]].filter(Boolean).join(", "));
+        } else {
+          studyType = degreePart;
+        }
+      } else if (degreeIndex === parts.length - 1) {
+        institution = parts.slice(0, degreeIndex).join(", ");
+        studyType = parts[degreeIndex];
+      }
+    }
+    const item = { institution, ...(area ? { area } : {}), ...(studyType ? { studyType } : {}), ...jsonIsoRange(combined) };
+    if (entry.bullets.length) item.courses = entry.bullets;
+    return item;
+  }).filter((item) => item.institution);
+}
+
+function parseSkillsSection(lines) {
+  const groups = new Map();
+  for (const line of textLines(lines)) {
+    const match = line.match(/^([^:]{2,40}):\s*(.+)$/);
+    const label = match ? cleanText(match[1]) : "Skills";
+    const values = (match ? match[2] : line).split(/[,;|]+|\s+\/\s+|\s{2,}/).map(cleanText)
+      .filter((value) => value && value.length <= 60);
+    if (!values.length) continue;
+    const key = label.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { name: label, keywords: [] });
+    const group = groups.get(key);
+    for (const value of values) {
+      if (!group.keywords.some((existing) => existing.toLowerCase() === value.toLowerCase())) group.keywords.push(value);
+    }
+  }
+  return [...groups.values()];
+}
+
+function parseProjectsSection(lines) {
+  const nonEmpty = (lines || []).map((line) => String(line || "").trim()).filter(Boolean);
+  if (!nonEmpty.length) return [];
+  if (nonEmpty.every((line) => /^[-•*]\s+/.test(line))) {
+    return nonEmpty.map((raw) => {
+      const text = cleanText(raw.replace(/^[-•*]\s+/, "").replace(/[*_`~]/g, ""));
+      const match = text.match(/^([^:—–]{2,80})(?::|\s+[—–]\s+|\s+-\s+)(.+)$/);
+      const name = cleanText(match ? match[1] : text);
+      const description = cleanText(match ? match[2] : "");
+      return { name, ...(description ? { description } : {}) };
+    }).filter((item) => item.name);
+  }
+  return groupResumeEntries(lines).map((entry) => {
+    const name = stripResumeDates(entry.header);
+    const description = cleanText(entry.body.join(" "));
+    const item = { name, ...(description ? { description } : {}), ...jsonIsoRange(entry.header) };
+    if (entry.bullets.length) item.highlights = entry.bullets;
+    return item;
+  }).filter((item) => item.name);
+}
+
+function parseCertificatesSection(lines) {
+  return textLines(lines).map((line) => {
+    const parts = line.split(/\s+[—–|]\s+|\s+-\s+/).map(cleanText).filter(Boolean);
+    const titled = parts.filter((part) => stripResumeDates(part));
+    const name = stripResumeDates(titled[0] || line);
+    const issuer = titled.length > 1 ? stripResumeDates(titled.slice(1).join(" — ")) : "";
+    const date = jsonFullDate(line);
+    return { name, ...(issuer ? { issuer } : {}), ...(date ? { date } : {}) };
+  }).filter((item) => item.name);
+}
+
+function mergeWork(parsed, facts) {
+  const out = [];
+  const index = new Map();
+  for (const item of [...parsed, ...facts]) {
+    const key = cleanText(item.name).toLowerCase() || `position:${cleanText(item.position).toLowerCase()}`;
+    if (!key) continue;
+    if (!index.has(key)) {
+      const copy = { ...item, highlights: [...(item.highlights || [])] };
+      index.set(key, copy);
+      out.push(copy);
+      continue;
+    }
+    const current = index.get(key);
+    for (const highlight of item.highlights || []) {
+      if (highlight && !current.highlights.includes(highlight)) current.highlights.push(highlight);
+    }
+    if (!current.summary && item.summary) current.summary = item.summary;
+    if (!current.position && item.position) current.position = item.position;
+    if (!current.startDate && item.startDate) current.startDate = item.startDate;
+    if (!current.endDate && item.endDate) current.endDate = item.endDate;
+  }
+  return out.map((item) => {
+    const { highlights, ...rest } = item;
+    return highlights.length ? { ...rest, highlights } : rest;
+  });
+}
+
+function mergeSkills(parsed, facts) {
+  const out = parsed.map((item) => ({ ...item, keywords: [...item.keywords] }));
+  for (const fact of facts) {
+    const key = cleanText(fact.name).toLowerCase();
+    if (!key) continue;
+    const existing = out.find((group) => group.name.toLowerCase() === key || group.keywords.some((word) => word.toLowerCase() === key));
+    if (existing) {
+      for (const word of fact.keywords || []) {
+        if (word && !existing.keywords.some((current) => current.toLowerCase() === word.toLowerCase())) existing.keywords.push(word);
+      }
+      continue;
+    }
+    out.push({ ...fact, keywords: [...(fact.keywords || [])] });
+  }
+  return out.filter((group) => group.name || group.keywords.length);
+}
+
+function mergeProjects(parsed, facts) {
+  const out = [];
+  const index = new Map();
+  for (const item of [...parsed, ...facts]) {
+    const key = cleanText(item.name).toLowerCase();
+    if (!key) continue;
+    if (!index.has(key)) {
+      const copy = { ...item, keywords: [...(item.keywords || [])], highlights: [...(item.highlights || [])] };
+      index.set(key, copy);
+      out.push(copy);
+      continue;
+    }
+    const current = index.get(key);
+    if (!current.description && item.description) current.description = item.description;
+    for (const word of item.keywords || []) if (word && !current.keywords.includes(word)) current.keywords.push(word);
+    for (const highlight of item.highlights || []) if (highlight && !current.highlights.includes(highlight)) current.highlights.push(highlight);
+    if (!current.startDate && item.startDate) current.startDate = item.startDate;
+    if (!current.endDate && item.endDate) current.endDate = item.endDate;
+  }
+  return out.map((item) => {
+    const { keywords, highlights, ...rest } = item;
+    return { ...rest, ...(keywords.length ? { keywords } : {}), ...(highlights.length ? { highlights } : {}) };
+  });
+}
+
+function mergeCertificates(parsed, facts) {
+  const out = [];
+  const index = new Map();
+  for (const item of [...parsed, ...facts]) {
+    const key = cleanText(item.name).toLowerCase();
+    if (!key) continue;
+    if (!index.has(key)) { index.set(key, { ...item }); out.push(index.get(key)); continue; }
+    const current = index.get(key);
+    if (!current.issuer && item.issuer) current.issuer = item.issuer;
+    if (!current.date && item.date) current.date = item.date;
+  }
+  return out;
+}
+
+function guessEmail(text) {
+  return (String(text || "").match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i) || [])[0] || "";
+}
+
+function guessPhone(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    for (const candidate of line.match(/(?:\+?\d[\d\s().-]{7,}\d)/g) || []) {
+      const digits = candidate.replace(/\D/g, "");
+      if (digits.length >= 10 && digits.length <= 15) return candidate.trim();
+    }
+  }
+  return "";
+}
+
+function guessName(text) {
+  const lines = String(text || "").split(/\r?\n/).slice(0, 15);
+  for (const raw of lines) {
+    const line = cleanText(raw.replace(/^#{1,6}\s*/, "").replace(/[*_`~]/g, "").replace(/^[|•-]\s*/, ""));
+    if (!line || line.length > 64) continue;
+    if (/@|https?:|www\.|\[|\]/.test(line)) continue;
+    if (/\d{3,}/.test(line)) continue;
+    if (/^(resume|curriculum vitae|cv|profile|contact|name)\b/i.test(line)) continue;
+    if (/^(professional|work|education|skills|experience|summary|projects)\b/i.test(line) && line.split(/\s+/).length > 2) continue;
+    if (DEGREE_RE.test(line) || ROLE_RE.test(line) || /\b(university|college|institute|school)\b/i.test(line)) continue;
+    const words = line.split(/\s+/);
+    if (words.length < 2 || words.length > 5) continue;
+    if (!words.every((w) => /^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ.'’-]*$/.test(w))) continue;
+    return line;
+  }
+  return "";
+}
+
+function fallbackName() {
+  const txt = read(path.join(REPOS.aio.dir, "CLAUDE.md")) || "";
+  const m = txt.match(/\*\*Name:\*\*\s*([^\n<]+)/);
+  const name = m ? cleanText(m[1]) : "";
+  return name && !/\[/.test(name) ? name : "";
+}
+
+function extractProfiles(text) {
+  const t = String(text || "");
+  const defs = [
+    ["LinkedIn", /(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/in\/([A-Za-z0-9_%-]+)/i, (u) => `https://www.linkedin.com/in/${u}`],
+    ["GitHub", /(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)/i, (u) => `https://github.com/${u}`],
+    ["GitLab", /(?:https?:\/\/)?(?:www\.)?gitlab\.com\/([A-Za-z0-9_.-]+)/i, (u) => `https://gitlab.com/${u}`],
+    ["Twitter", /(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/([A-Za-z0-9_]+)/i, (u) => `https://x.com/${u}`],
+    ["Stack Overflow", /stackoverflow\.com\/users\/(\d+)/i, (u) => `https://stackoverflow.com/users/${u}`],
+  ];
+  const seen = new Set();
+  const out = [];
+  for (const [network, re, toUrl] of defs) {
+    const m = t.match(re);
+    if (!m) continue;
+    const username = m[1].replace(/[.,;:]+$/, "");
+    if (!username || seen.has(network)) continue;
+    seen.add(network);
+    out.push({ network, username, url: toUrl(username) });
+  }
+  return out;
+}
+
+function extractWebsite(text) {
+  const urls = String(text || "").match(/\bhttps?:\/\/[^\s<>"')\]]+/gi) || [];
+  for (const raw of urls) {
+    const candidate = raw.replace(/[.,;:]+$/, "");
+    try {
+      const u = new URL(candidate);
+      if (!/(linkedin|github|gitlab|twitter|x|facebook|instagram|stackoverflow)\./i.test(u.hostname)) return u.toString();
+    } catch {}
+  }
+  return "";
+}
+
+function sectionBody(text, headingRe) {
+  const lines = String(text || "").split(/\r?\n/);
+  const headingIndex = lines.findIndex((line) => {
+    const h = cleanText(line.replace(/^#{1,6}\s*/, "").replace(/[*_`~]/g, "")).replace(/[:\s]+$/, "");
+    return h && h.length <= 60 && headingRe.test(h);
+  });
+  if (headingIndex < 0) return "";
+  const out = [];
+  for (let i = headingIndex + 1; i < lines.length; i++) {
+    const line = cleanText(lines[i]);
+    if (!line) {
+      if (out.length) break;
+      continue;
+    }
+    const raw = lines[i].trim();
+    const looksHeading = /^#{1,6}\s+/.test(raw)
+      || (line.length <= 60 && !/[.!?;]$/.test(line) && /^(summary|profile|experience|education|skills|projects|certifications?|awards?|publications?|languages?|references?|contact)\b/i.test(line));
+    if (looksHeading) break;
+    out.push(line);
+    if (out.join(" ").length >= 900) break;
+  }
+  return cleanText(out.join(" ")).slice(0, 1200);
+}
+
+function buildJsonResume(baseText, facts, active) {
+  const text = String(baseText || "");
+  const items = Array.isArray(facts) ? facts.filter((f) => f && typeof f === "object") : [];
+  const by = (type) => items.filter((f) => f.type === type);
+  const sections = resumeSections(text);
+  const sectionLines = (name) => textLines(sections[name] || []);
+
+  const basics = {
+    name: guessName(text) || fallbackName(),
+    summary: sectionBody(text, /^(?:professional\s+)?(?:summary|profile|objective|about(?:\s+me)?)$/i) || cleanText((sections.Summary || []).join(" ")).slice(0, 1200),
+  };
+  const email = guessEmail(text);
+  const phone = guessPhone(text);
+  const website = extractWebsite(text);
+  const profiles = extractProfiles(text);
+  if (email) basics.email = email;
+  if (phone) basics.phone = phone;
+  if (website) basics.url = website;
+  if (profiles.length) basics.profiles = profiles;
+
+  // Experience facts are one bullet each, grouped by employer. Parsed resume
+  // entries and facts are merged so the same job is never listed twice.
+  const workByEmployer = new Map();
+  for (const f of by("experience")) {
+    const employer = cleanText(f.employer);
+    if (!employer) continue;
+    if (!workByEmployer.has(employer)) workByEmployer.set(employer, { highlights: [], dates: [] });
+    const bucket = workByEmployer.get(employer);
+    const detail = cleanText(f.detail || f.title);
+    if (detail) bucket.highlights.push(detail);
+    if (cleanText(f.date)) bucket.dates.push(cleanText(f.date));
+  }
+  const factWork = [...workByEmployer].map(([name, bucket]) => ({
+    name,
+    ...jsonIsoRange(bucket.dates[0] || ""),
+    highlights: bucket.highlights,
+  }));
+  const work = mergeWork(parseWorkSection(sections.Experience || []), factWork);
+
+  const education = parseEducationSection(sections.Education || []);
+
+  const factSkills = by("skill").map((f) => {
+    const name = cleanText(f.title);
+    const detail = cleanText(f.detail);
+    return { name, ...(detail ? { keywords: [detail] } : {}) };
+  }).filter((skill) => skill.name);
+  const skills = mergeSkills(parseSkillsSection(sections.Skills || []), factSkills);
+
+  const factProjects = by("project").map((f) => {
+    const name = cleanText(f.title);
+    const detail = cleanText(f.detail);
+    const keywords = cleanText(f.tools).split(/,|;|\s+\/\s+/).map(cleanText).filter(Boolean);
+    return { name, ...(detail ? { description: detail } : {}), ...(keywords.length ? { keywords } : {}), ...jsonIsoRange(f.date) };
+  }).filter((project) => project.name);
+  const projects = mergeProjects(parseProjectsSection(sections.Projects || []), factProjects);
+
+  const factCertificates = by("certification").map((f) => {
+    const name = cleanText(f.title);
+    const issuer = cleanText(f.detail);
+    const date = jsonFullDate(f.date);
+    return { name, ...(issuer ? { issuer } : {}), ...(date ? { date } : {}) };
+  }).filter((certificate) => certificate.name);
+  const certificates = mergeCertificates(parseCertificatesSection(sections.Certifications || []), factCertificates);
+
+  const awards = sectionLines("Awards").map((line) => {
+    const date = jsonIsoRange(line).startDate;
+    return { title: stripResumeDates(line), ...(date ? { date } : {}) };
+  }).filter((award) => award.title);
+  const publications = sectionLines("Publications").map((line) => ({ name: stripResumeDates(line) })).filter((item) => item.name);
+  const languages = sectionLines("Languages").flatMap((line) => {
+    const parseLanguage = (part) => {
+      const value = cleanText(part);
+      if (!value) return [];
+      const match = value.match(/^(.+?)\s*[\(,]\s*([^)]+)\)?$/);
+      return [{ language: cleanText(match ? match[1] : value), ...(match ? { fluency: cleanText(match[2]) } : {}) }];
+    };
+    const commaParts = line.split(/[,;]+/).map(cleanText).filter(Boolean);
+    return commaParts.length > 1 && commaParts.every((part) => /\([^)]*\)/.test(part))
+      ? commaParts.flatMap(parseLanguage)
+      : parseLanguage(line);
+  }).filter((item) => item.language);
+  const interests = sectionLines("Interests").map((line) => ({ name: stripResumeDates(line) })).filter((item) => item.name);
+  const references = sectionLines("References").map((line) => ({ reference: line }));
+
+  const otherFacts = by("other").map((f) => ({ title: cleanText(f.title), detail: cleanText(f.detail) })).filter((f) => f.title || f.detail);
+
+  return {
+    "$schema": "https://raw.githubusercontent.com/jsonresume/resume-schema/v1.0.0/schema.json",
+    basics,
+    work,
+    volunteer: [],
+    education,
+    awards,
+    certificates,
+    publications,
+    skills,
+    languages,
+    interests,
+    references,
+    projects,
+    meta: {
+      version: "v1.0.0",
+      lastModified: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+      "x-job-search-control": {
+        exportedAt: new Date().toISOString(),
+        baseResume: active ? { filename: active.filename || "", uploadedAt: active.created_at || null } : null,
+        additionalFacts: otherFacts,
+      },
+    },
+  };
+}
+
+function jsonResumeFilename(resume) {
+  const slug = cleanText(resume?.basics?.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return slug ? `${slug}-resume.json` : "resume.json";
+}
+
+// ---------- ATS readability check ----------
+
+function resolveAtsPdf() {
+  try {
+    const active = getActiveBaseResume().active;
+    if (active) {
+      const file = getBaseResumeFile(active.id);
+      if (file && file.ext === ".pdf" && fs.existsSync(file.absPath)) return file.absPath;
+    }
+  } catch {}
+  const bestCv = path.join(REPOS.aio.dir, "cv", "main_best.pdf");
+  return fs.existsSync(bestCv) ? bestCv : null;
+}
+
+const ATS_SECTION_PATTERNS = [
+  ["Summary", /^(?:professional\s+)?(?:summary|profile|objective|about(?:\s+me)?)$/i],
+  ["Experience", /^(?:(?:work|professional|employment|career|relevant|industry|leadership)\s+)?(?:experience|history)(?:\s+history)?(?:\s*(?:&|and|\/)\s*(?:projects?|education|skills))?$/i],
+  ["Education", /^(?:education|academic\s+background)(?:\s*(?:&|and|\/)\s*(?:training|certifications?))?$/i],
+  ["Skills", /^(?:(?:technical|core|key|professional)\s+)?(?:skills|competencies|technologies|proficiencies)(?:\s*(?:&|and|\/)\s*[a-z ]+)?$/i],
+  ["Projects", /^(?:personal\s+|independent\s+|selected\s+|key\s+)?projects?(?:\s*(?:&|and|\/)\s*[a-z ]+)?$/i],
+  ["Certifications", /^(?:certifications?|certificates?|licenses?(?:\s*(?:&|and)\s*certifications?)?|certifications?\s*(?:&|and)\s*licenses?)$/i],
+  ["Awards", /^(?:awards?|honors?|achievements?)(?:\s*(?:&|and)\s*[a-z ]+)?$/i],
+  ["Publications", /^(?:publications?|papers?|research)(?:\s*(?:&|and)\s*[a-z ]+)?$/i],
+  ["Languages", /^languages?(?:\s*(?:&|and)\s*[a-z ]+)?$/i],
+  ["References", /^references?$/i],
+];
+
+function detectAtsSections(text) {
+  const found = new Set();
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /^[-•*]\s/.test(line)) continue;
+    const heading = cleanText(line.replace(/^#{1,6}\s*/, "").replace(/[*_`~]/g, "")).replace(/[:\s]+$/, "");
+    if (!heading || heading.length > 64 || heading.split(/\s+/).length > 6) continue;
+    for (const [name, re] of ATS_SECTION_PATTERNS) {
+      if (re.test(heading)) found.add(name);
+    }
+  }
+  return [...found];
+}
+
+async function runAtsCheck() {
+  const warnings = [];
+  const pdf = resolveAtsPdf();
+  if (!pdf) {
+    warnings.push("No PDF found. Upload a base resume PDF or build ai-job-search/cv/main_best.pdf first.");
+    return { ok: false, sectionsFound: [], emailFound: false, phoneFound: false, wordCount: 0, pageCount: 0, warnings };
+  }
+
+  const extracted = await execCmd("pdftotext", ["-layout", pdf, "-"], 20000);
+  if (!extracted.ok) {
+    const detail = cleanText(extracted.stderr).slice(0, 300);
+    warnings.push(`pdftotext failed${detail ? `: ${detail}` : "."} Install poppler-utils (pdftotext) to run this check.`);
+    return { ok: false, sectionsFound: [], emailFound: false, phoneFound: false, wordCount: 0, pageCount: 0, warnings };
+  }
+
+  const text = extracted.stdout || "";
+  const wordCount = (text.match(/\S+/g) || []).length;
+  const emailFound = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(text);
+  const phoneFound = Boolean(guessPhone(text));
+  const sectionsFound = detectAtsSections(text);
+
+  let pageCount = 0;
+  const info = await execCmd("pdfinfo", [pdf], 10000);
+  if (info.ok) {
+    const m = info.stdout.match(/^Pages:\s+(\d+)/m);
+    if (m) pageCount = Number(m[1]) || 0;
+  }
+  if (!pageCount) {
+    const formFeeds = (text.match(/\f/g) || []).length;
+    pageCount = wordCount ? Math.max(1, formFeeds || 1) : 0;
+  }
+
+  if (!text.trim()) {
+    warnings.push("No text could be extracted — this PDF may be a scanned image. Export a text-based PDF instead.");
+  } else {
+    if (!emailFound) warnings.push("No email address was found in the extracted text.");
+    if (!phoneFound) warnings.push("No phone number was found in the extracted text.");
+    for (const required of ["Experience", "Education", "Skills"]) {
+      if (!sectionsFound.includes(required)) warnings.push(`No “${required}” section heading was detected — use a plain heading like “${required}”.`);
+    }
+    if (!sectionsFound.length) warnings.push("No standard section headings were detected. ATS parsers rely on headings such as Experience, Education and Skills.");
+    if (wordCount < 120) warnings.push(`Only ${wordCount} words were extracted — the resume may be too short or its text layer may be broken.`);
+    if (pageCount > 2) warnings.push(`${pageCount} pages — many recruiters and ATS parsers prefer a 1–2 page resume.`);
+  }
+
+  return { ok: Boolean(text.trim()), sectionsFound, emailFound, phoneFound, wordCount, pageCount, warnings };
+}
+
+// ---------- Cover letter drafting ----------
+// Drafts a clean, tailored letter from the active base resume + profile facts and
+// saves it as a versioned cover_letter_vN.md inside the job's application folder.
+
+function normalizeTone(raw) {
+  const t = String(raw || "").toLowerCase().trim();
+  if (/(enthusiast|warm|friendly|excited|personable)/.test(t)) return "warm";
+  if (/(concise|short|brief|direct|punchy)/.test(t)) return "concise";
+  if (/(formal|traditional|conservative|corporate)/.test(t)) return "formal";
+  return "professional";
+}
+
+function coverLetterDir(app) {
+  const abs = path.resolve(ROOT, String(app?.folder_path || ""));
+  const rel = path.relative(APPS_DIR, abs);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("Application folder is outside local-data/applications");
+  }
+  return abs;
+}
+
+function nextCoverLetterName(dirAbs) {
+  let max = 0;
+  try {
+    for (const name of fs.readdirSync(dirAbs)) {
+      const m = name.match(/^cover_letter_v(\d+)\.md$/i);
+      if (m) max = Math.max(max, Number(m[1]) || 0);
+    }
+  } catch {}
+  return `cover_letter_v${max + 1}.md`;
+}
+
+function listCoverLetters(app) {
+  try {
+    const dir = coverLetterDir(app);
+    return fs.readdirSync(dir)
+      .filter((name) => /^cover_letter_v\d+\.md$/i.test(name))
+      .map((name) => {
+        const st = fs.statSync(path.join(dir, name));
+        return { name, size: st.size, updatedAt: st.mtime.toISOString() };
+      })
+      .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+  } catch {
+    return [];
+  }
+}
+
+function saveCoverLetterContent(app, content) {
+  const dir = coverLetterDir(app);
+  fs.mkdirSync(dir, { recursive: true });
+  const name = nextCoverLetterName(dir);
+  const abs = path.join(dir, name);
+  const text = String(content || "").trim();
+  if (!text) throw new Error("Cover letter content is empty");
+  fs.writeFileSync(abs, text.endsWith("\n") ? text : `${text}\n`, "utf8");
+  return { absPath: abs, fileName: name, filePath: path.relative(ROOT, abs).split(path.sep).join("/") };
+}
+
+function coverSkillWords(baseText, facts) {
+  const words = new Map();
+  const add = (raw) => {
+    const w = cleanText(raw).replace(/^[•*-]\s*/, "");
+    if (!w || w.length > 40) return;
+    const key = w.toLowerCase();
+    if (!words.has(key)) words.set(key, w);
+  };
+  const sections = resumeSections(baseText);
+  for (const group of parseSkillsSection(sections.Skills || [])) for (const kw of group.keywords) add(kw);
+  for (const f of Array.isArray(facts) ? facts : []) {
+    if (f?.type === "skill" && f.title) add(f.title);
+    if (f?.type === "project" && f.tools) String(f.tools).split(/[,;/]+/).forEach(add);
+  }
+  // Well-known terms that genuinely appear in the resume text.
+  const known = ["javascript", "typescript", "python", "java", "go", "rust", "c++", "c#", "ruby", "php", "swift", "kotlin", "scala", "sql", "nosql", "postgresql", "mysql", "mongodb", "redis", "elasticsearch", "react", "angular", "vue", "node.js", "express", "django", "flask", "spring", "kubernetes", "docker", "terraform", "aws", "azure", "gcp", "linux", "git", "graphql", "rest", "grpc", "kafka", "rabbitmq", "spark", "hadoop", "pandas", "numpy", "tensorflow", "pytorch", "machine learning", "ci/cd", "agile", "scrum"];
+  const lower = String(baseText || "").toLowerCase();
+  for (const term of known) if (lower.includes(term)) add(term);
+  return [...words.values()];
+}
+
+function matchedCoverSkills(baseText, facts, jobDescription, limit = 6) {
+  const jd = String(jobDescription || "").toLowerCase();
+  if (!jd.trim()) return [];
+  const scored = [];
+  for (const word of coverSkillWords(baseText, facts)) {
+    const w = word.toLowerCase();
+    if (!w || w.length < 2) continue;
+    const escaped = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`(?<![a-z0-9+#])${escaped}(?![a-z0-9+#])`, "i");
+    const at = jd.search(re);
+    if (at >= 0) scored.push({ word, at });
+  }
+  scored.sort((a, b) => a.at - b.at);
+  const seen = new Set();
+  return scored.filter(({ word }) => {
+    const key = word.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, limit).map((s) => s.word);
+}
+
+function coverHighlights(baseText, limit = 3) {
+  const sections = resumeSections(baseText);
+  const out = [];
+  for (const entry of parseWorkSection(sections.Experience || [])) {
+    for (const raw of entry.highlights || []) {
+      const text = cleanText(raw).replace(/\.$/, "");
+      if (text && !out.includes(text)) out.push(text);
+    }
+    if (out.length < limit && entry.summary) {
+      const text = cleanText(entry.summary).replace(/\.$/, "");
+      if (text && !out.includes(text)) out.push(text);
+    }
+  }
+  return out.slice(0, limit);
+}
+
+function joinList(items) {
+  const list = (items || []).filter(Boolean);
+  if (!list.length) return "";
+  if (list.length === 1) return list[0];
+  return `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+}
+
+function sentenceCase(raw) {
+  const t = cleanText(raw);
+  if (!t) return "";
+  return t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+function firstPersonAction(raw) {
+  const t = cleanText(raw).replace(/\.$/, "");
+  if (!t) return "";
+  if (/^i\b/i.test(t)) return t.replace(/^i\b/, "I");
+  if (/^[A-Z]{2,}/.test(t)) return t; // keep acronyms (AWS, SQL…)
+  return t.charAt(0).toLowerCase() + t.slice(1);
+}
+
+function generateCoverLetter({ baseText, facts, company, role, url, jobDescription, tone, customNotes }) {
+  const targetRole = cleanText(role) || "the advertised role";
+  const org = cleanText(company);
+  const orgPhrase = org || "your team";
+  const jd = cleanText(jobDescription);
+  const t = normalizeTone(tone);
+  const name = guessName(baseText) || fallbackName();
+  const email = guessEmail(baseText);
+  const phone = guessPhone(baseText);
+  const website = extractWebsite(baseText);
+  const summary = sectionBody(baseText, /^(?:professional\s+)?(?:summary|profile|objective|about(?:\s+me)?)$/i);
+  const skills = matchedCoverSkills(baseText, facts, jd);
+  const highlights = coverHighlights(baseText, 3);
+  const skillPhrase = joinList(skills.slice(0, 4));
+
+  const opening = {
+    professional: `I am writing to apply for the ${targetRole} role at ${orgPhrase}.${skillPhrase ? ` My background in ${skillPhrase} aligns closely with what the role calls for.` : ""}`,
+    warm: `I was genuinely excited to see the ${targetRole} opening at ${orgPhrase}, and I would love to bring my experience to your team.${skillPhrase ? ` Working with ${skillPhrase} is where I do my best work.` : ""}`,
+    formal: `I am writing to express my interest in the ${targetRole} position at ${orgPhrase}.${skillPhrase ? ` I believe my experience with ${skillPhrase} makes me a strong candidate.` : ""}`,
+    concise: `I would like to apply for the ${targetRole} role at ${orgPhrase}.${skillPhrase ? ` I bring hands-on experience with ${skillPhrase}.` : ""}`,
+  }[t];
+
+  const paragraphs = [opening];
+  const proof = [];
+  if (highlights.length) {
+    const [first, second] = highlights;
+    proof.push(`In my recent work, I ${firstPersonAction(first)}${second ? `, and I ${firstPersonAction(second)}` : ""}.`);
+  } else if (summary) {
+    proof.push(`${sentenceCase(summary).replace(/\.$/, "")}.`);
+  }
+  if (skillPhrase && jd) proof.push(`Your description highlights ${skillPhrase}, which I have used to deliver practical, measurable results.`);
+  if (proof.length) paragraphs.push(proof.join(" "));
+
+  if (cleanText(customNotes)) paragraphs.push(`${sentenceCase(customNotes).replace(/\.$/, "")}.`);
+
+  paragraphs.push({
+    professional: `I would welcome the opportunity to discuss how I can contribute to ${orgPhrase}. Thank you for your time and consideration.`,
+    warm: `I would love the chance to talk about how I can help ${orgPhrase} build on this momentum. Thank you so much for your time.`,
+    formal: `I would appreciate the opportunity to discuss my qualifications further and how I can contribute to ${orgPhrase}. Thank you for your consideration.`,
+    concise: `I would be glad to discuss how I can help ${orgPhrase}. Thank you for your consideration.`,
+  }[t]);
+
+  const contact = [email, phone, website].filter(Boolean).join(" · ");
+  const lines = [`# ${name || "Cover letter"}`];
+  if (contact) lines.push("", contact);
+  if (url) lines.push("", `Re: ${targetRole}${org ? ` at ${org}` : ""} — ${url}`);
+  lines.push("", "Dear Hiring Manager,", "", ...paragraphs.flatMap((p) => [p, ""]), "Sincerely,", name || "");
+  return `${lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+}
+
 function body(req, maxBytes = 1e5) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -1647,6 +2440,97 @@ const server = http.createServer(async (req, res) => {
         return fs.createReadStream(file.absPath).pipe(res);
       } catch (e) {
         return json(res, 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/json-resume") {
+      try {
+        const active = getActiveBaseResume().active;
+        const resume = buildJsonResume(active?.extracted_text || "", profile.list(), active);
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-disposition": `attachment; filename="${safeHeaderFilename(jsonResumeFilename(resume), "resume.json")}"`,
+        });
+        return res.end(JSON.stringify(resume, null, 2));
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/ats-check") {
+      try {
+        return json(res, 200, await runAtsCheck());
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/cover-letter") {
+      const b = await body(req, 2_000_000).catch(() => null);
+      if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        let application = null;
+        const appId = Number(b.applicationId);
+        if (Number.isInteger(appId) && appId > 0) {
+          application = getApplication(appId);
+          if (!application) return json(res, 404, { error: "Application not found" });
+        } else {
+          const company = String(b.company || "").trim();
+          const role = String(b.role || "").trim();
+          if (!company || !role) return json(res, 400, { error: "applicationId is required (or provide both company and role)" });
+          application = upsertApplication({ company, role, url: b.url || "", source: "manual" });
+        }
+
+        const active = getActiveBaseResume().active;
+        const baseText = active?.extracted_text || "";
+        const provided = typeof b.content === "string" && b.content.trim() ? b.content : "";
+        const content = provided || generateCoverLetter({
+          baseText,
+          facts: profile.list(),
+          company: b.company || application.company,
+          role: b.role || application.role,
+          url: b.url || application.url,
+          jobDescription: b.jobDescription || application.notes || "",
+          tone: b.tone,
+          customNotes: b.customNotes,
+        });
+
+        const saved = saveCoverLetterContent(application, content);
+        const fresh = getApplication(application.id) || application;
+        return json(res, 200, { ok: true, filePath: saved.filePath, fileName: saved.fileName, content, application: fresh });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/cover-letter") {
+      const appId = Number(url.searchParams.get("applicationId"));
+      const application = Number.isInteger(appId) && appId > 0 ? getApplication(appId) : null;
+      if (!application) return json(res, 404, { error: "Application not found" });
+      return json(res, 200, { ok: true, files: listCoverLetters(application) });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/cover-letter/file") {
+      try {
+        const appId = Number(url.searchParams.get("applicationId"));
+        const application = Number.isInteger(appId) && appId > 0 ? getApplication(appId) : null;
+        if (!application) return json(res, 404, { error: "Application not found" });
+        const name = path.basename(String(url.searchParams.get("name") || ""));
+        if (!/^cover_letter_v\d+\.md$/i.test(name)) return json(res, 400, { error: "Invalid cover letter name" });
+        const abs = path.join(coverLetterDir(application), name);
+        if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return json(res, 404, { error: "Cover letter not found" });
+        const disp = url.searchParams.get("download") ? "attachment" : "inline";
+        res.writeHead(200, {
+          "content-type": "text/markdown; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-disposition": `${disp}; filename="${safeHeaderFilename(name, "cover-letter.md")}"`,
+        });
+        return fs.createReadStream(abs).pipe(res);
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
       }
     }
 
@@ -1976,6 +2860,23 @@ const server = http.createServer(async (req, res) => {
           updates.USAJOBS_EMAIL = b.usajobsEmail.trim();
           nextCfg.usajobsEmail = b.usajobsEmail.trim();
         }
+        if (typeof b.freehireUrl === "string") {
+          const rawUrl = b.freehireUrl.trim();
+          if (rawUrl) {
+            let parsed;
+            try { parsed = new URL(rawUrl); } catch { return json(res, 400, { error: "FREEHIRE_URL must be a valid URL" }); }
+            if (!/^https?:$/.test(parsed.protocol)) return json(res, 400, { error: "FREEHIRE_URL must use http or https" });
+            updates.FREEHIRE_URL = parsed.origin;
+            nextCfg.freehireUrl = parsed.origin;
+          } else {
+            updates.FREEHIRE_URL = "";
+            nextCfg.freehireUrl = "";
+          }
+        }
+        if (typeof b.freehireToken === "string" && b.freehireToken.trim()) {
+          updates.FREEHIRE_TOKEN = b.freehireToken.trim();
+          nextCfg.freehireToken = b.freehireToken.trim();
+        }
         updateRootEnv(updates);
         setSetting("tools_config", nextCfg);
         return json(res, 200, { ok: true, ...(await getToolsConfig()) });
@@ -2144,6 +3045,8 @@ try {
     }
     if (savedTools.usajobsApiKey && !process.env.USAJOBS_API_KEY) process.env.USAJOBS_API_KEY = String(savedTools.usajobsApiKey);
     if (savedTools.usajobsEmail && !process.env.USAJOBS_EMAIL) process.env.USAJOBS_EMAIL = String(savedTools.usajobsEmail);
+    if (savedTools.freehireUrl && !process.env.FREEHIRE_URL) process.env.FREEHIRE_URL = String(savedTools.freehireUrl);
+    if (savedTools.freehireToken && !process.env.FREEHIRE_TOKEN) process.env.FREEHIRE_TOKEN = String(savedTools.freehireToken);
   }
   syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
 } catch (err) {

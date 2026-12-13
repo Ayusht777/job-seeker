@@ -443,6 +443,7 @@ td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overf
 </div>
 
 <dialog id="dlg"><form method="dialog" class="dlg" id="dlgForm"></form></dialog>
+<dialog id="clDlg" style="width:min(760px,calc(100vw - 32px))"><div class="dlg" id="clDlgBody"></div></dialog>
 <div id="tip"></div>
 <div id="toast"></div>
 
@@ -549,7 +550,7 @@ const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}<
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "" };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -954,6 +955,7 @@ const PF_TYPES = [
 ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio" };
 let BESTCV = null;
 let BASE_RESUME = null, baseResumeLoading = false, baseResumeError = null, baseResumeSaving = false;
+let ATS_CHECK = null, atsChecking = false, atsError = null;
 ui.baseRes = { text: "", filename: "base-resume.md", seedOpsCv: true };
 async function loadBaseResume() {
   if (baseResumeLoading) return;
@@ -1086,6 +1088,12 @@ function baseResumeCard() {
       <button class="btn primary sm" id="baseResUploadBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("plus")}${baseResumeSaving ? "Uploading…" : "Upload base resume"}</button>
       <label class="small" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="baseResSeedOps" ${ui.baseRes.seedOpsCv ? "checked" : ""}> Seed <code>career-ops/cv.md</code> if missing</label>
     </div>
+    <div class="pf-actions" style="margin-top:10px;align-items:center">
+      <a class="btn sm" href="/api/json-resume?token=${TOKEN}&download=1" download title="Download this resume plus everything in facts.json as JSON Resume v1">${ic("file")}Export JSON Resume</a>
+      <button class="btn sm" id="baseResAtsBtn" ${atsChecking ? "disabled" : ""}>${ic("shield")}${atsChecking ? "Checking…" : "Run ATS Check"}</button>
+      <span class="small muted">JSON Resume v1 · checks the PDF's extracted text</span>
+    </div>
+    ${atsPanel()}
     <details style="margin-top:12px" ${!active ? "open" : ""}>
       <summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Or paste resume text</summary>
       <div class="pf-grid" style="margin-top:10px">
@@ -1111,6 +1119,35 @@ function baseResumeCard() {
   </div>`;
 }
 
+function atsPanel() {
+  if (atsChecking) {
+    return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)"><span class="tag running">Checking…</span> <span class="small muted">Extracting text with pdftotext and checking sections, contact details and length.</span></div>`;
+  }
+  if (atsError) {
+    return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)"><span class="tag failed">Error</span> <span class="small">${esc(atsError)}</span></div>`;
+  }
+  if (!ATS_CHECK) return "";
+  const a = ATS_CHECK;
+  const found = Array.isArray(a.sectionsFound) ? a.sectionsFound : [];
+  const warnings = Array.isArray(a.warnings) ? a.warnings : [];
+  const metric = (label, value) => `<div><div class="small muted">${label}</div><div><b>${value}</b></div></div>`;
+  return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+      <div><b>ATS readability check</b><div class="small muted">Text-based PDF parse used by applicant tracking systems.</div></div>
+      <span class="tag ${a.ok ? "ok" : "failed"}">${a.ok ? "Text extracted" : "No text extracted"}</span>
+    </div>
+    <div class="row" style="gap:18px;flex-wrap:wrap;margin:12px 0">
+      ${metric("Words", fmt(a.wordCount ?? 0))}
+      ${metric("Pages", fmt(a.pageCount ?? 0))}
+      ${metric("Sections", fmt(found.length))}
+      ${metric("Email", a.emailFound ? "Found" : "Missing")}
+      ${metric("Phone", a.phoneFound ? "Found" : "Missing")}
+    </div>
+    ${found.length ? `<div class="small muted" style="margin-bottom:4px">Sections detected</div><div class="chipset">${found.map((s) => `<span class="chip on">✓ ${esc(s)}</span>`).join("")}</div>` : `<p class="small muted" style="margin:0">No standard section headings detected.</p>`}
+    ${warnings.length ? `<div style="margin-top:10px"><div class="small muted" style="margin-bottom:4px">Warnings (${warnings.length})</div>${warnings.map((w) => `<div class="small" style="margin:3px 0">• ${esc(w)}</div>`).join("")}</div>` : `<p class="small" style="margin:10px 0 0;color:var(--good-ink)">No issues found — this resume is easy for an ATS to parse.</p>`}
+  </div>`;
+}
+
 async function uploadBaseResumeFile() {
   const input = $("#baseResFile");
   const file = input?.files?.[0];
@@ -1128,6 +1165,7 @@ async function uploadBaseResumeFile() {
     if (!r.ok) throw new Error(d.error || `Upload failed (HTTP ${r.status})`);
     BASE_RESUME = { active: d.active || null, history: d.history || [] };
     if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
+    ATS_CHECK = null; atsError = null;
     toast(`Base resume saved: ${file.name}`);
   } catch (e) {
     toast(e?.message || "Couldn't upload base resume");
@@ -1153,12 +1191,30 @@ async function saveBaseResumeText() {
     if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
     BASE_RESUME = { active: d.active || null, history: d.history || [] };
     if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
+    ATS_CHECK = null; atsError = null;
     ui.baseRes.text = "";
     toast(`Base resume saved: ${filename}`);
   } catch (e) {
     toast(e?.message || "Couldn't save pasted resume");
   } finally {
     baseResumeSaving = false;
+    render(true);
+  }
+}
+
+async function runAtsCheck() {
+  if (atsChecking) return;
+  atsChecking = true; atsError = null;
+  render(true);
+  try {
+    const r = await fetch("/api/ats-check", { headers: H });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `ATS check failed (HTTP ${r.status})`);
+    ATS_CHECK = d;
+  } catch (e) {
+    atsError = e?.message || "Couldn't run the ATS check";
+  } finally {
+    atsChecking = false;
     render(true);
   }
 }
@@ -1309,6 +1365,149 @@ async function attachTrackResume(appId, opts) {
     toast(e?.message || "Couldn't attach resume");
   }
 }
+
+// ---------- Cover letters ----------
+const COVER_TONES = [["professional", "Professional"], ["warm", "Warm"], ["concise", "Concise"], ["formal", "Formal"]];
+let coverState = null;
+
+function coverFileLink(appId, name) {
+  return `/api/cover-letter/file?applicationId=${encodeURIComponent(appId)}&name=${encodeURIComponent(name)}&token=${TOKEN}`;
+}
+
+function renderCoverDialog() {
+  const body = $("#clDlgBody");
+  if (!body || !coverState) return;
+  const s = coverState;
+  const app = s.app;
+  const files = s.files || [];
+  body.innerHTML = `
+    <div class="dlg-head" style="padding-bottom:8px">
+      <div class="ic">${ic("file")}</div>
+      <div style="flex:1;min-width:0">
+        <h2 style="margin:0">Cover letter</h2>
+        <p style="margin:2px 0 0">${esc(app.company)} · ${esc(app.role)}</p>
+      </div>
+      <button class="btn sm ghost" type="button" id="clClose">${ic("x")}Close</button>
+    </div>
+    <div class="dlg-body">
+      ${s.error ? `<div class="msg err">${esc(s.error)}</div>` : ""}
+      <div class="pf-grid">
+        <label class="field">Tone<select id="clTone">${COVER_TONES.map(([v, l]) => `<option value="${v}" ${s.tone === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field">Job link<input id="clUrl" value="${esc(s.url || "")}" placeholder="https://…" autocomplete="off"></label>
+        <label class="field full">Job description or key requirements<textarea id="clJd" rows="4" placeholder="Paste the job description so the draft can mirror its language…">${esc(s.jobDescription || "")}</textarea></label>
+        <label class="field full">Extra notes (optional)<textarea id="clNotes" rows="2" placeholder="Referral, availability, salary expectations, anything specific to mention…">${esc(s.customNotes || "")}</textarea></label>
+      </div>
+      <div class="pf-actions" style="margin-top:2px">
+        <button class="btn sm" type="button" id="clGenerate" ${s.busy ? "disabled" : ""}>${ic("spark")}${s.busy ? "Working…" : "Generate draft"}</button>
+        <button class="btn sm primary" type="button" id="clSave" ${s.busy || !String(s.content || "").trim() ? "disabled" : ""}>${ic("check")}Save version</button>
+        ${s.savedName ? `<a class="btn sm" href="${coverFileLink(app.id, s.savedName)}&download=1" download>${ic("file")}Download ${esc(s.savedName)}</a>` : ""}
+      </div>
+      <label class="field full" style="margin-top:2px">Letter<textarea id="clContent" rows="16" placeholder="Generate a draft or write your cover letter here…">${esc(s.content || "")}</textarea></label>
+      <div>
+        <div class="small muted" style="margin-bottom:6px">Saved versions in this job's folder</div>
+        ${files.length ? `<div class="resume-list">${files.map((f) => `<a class="resume-chip" href="${coverFileLink(app.id, f.name)}" target="_blank" rel="noopener">${ic("file")}<b>${esc(f.name)}</b> <span class="muted">· ${fmtBytes(f.size)}</span></a>`).join("")}</div>` : `<span class="small muted">None saved yet</span>`}
+      </div>
+    </div>
+    <div class="dlg-foot"><button class="btn sm ghost" type="button" id="clClose2">Close</button></div>`;
+}
+
+function openCoverLetter(appId) {
+  const app = (TRACKING?.applications || []).find((a) => a.id === Number(appId));
+  if (!app) return toast("Application not found");
+  coverState = {
+    appId: app.id,
+    app,
+    tone: "professional",
+    url: app.url || "",
+    jobDescription: app.notes || "",
+    customNotes: "",
+    content: "",
+    files: [],
+    savedName: "",
+    busy: false,
+    error: null,
+  };
+  renderCoverDialog();
+  const dlg = $("#clDlg");
+  if (dlg && !dlg.open) dlg.showModal();
+  loadCoverLetters(app.id);
+}
+
+function closeCoverDialog() {
+  const dlg = $("#clDlg");
+  if (dlg?.open) dlg.close();
+  coverState = null;
+}
+
+async function loadCoverLetters(appId) {
+  try {
+    const r = await fetch(`/api/cover-letter?applicationId=${encodeURIComponent(appId)}`, { headers: H });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    if (coverState && coverState.appId === Number(appId)) {
+      coverState.files = d.files || [];
+      renderCoverDialog();
+    }
+  } catch (e) {
+    if (coverState && coverState.appId === Number(appId)) {
+      coverState.error = e?.message || "Couldn't load saved cover letters";
+      renderCoverDialog();
+    }
+  }
+}
+
+async function runCoverLetter(saveOnly) {
+  const s = coverState;
+  if (!s || s.busy) return;
+  const content = String($("#clContent")?.value ?? s.content ?? "").trim();
+  if (saveOnly && !content) return toast("Write or generate a letter first");
+  const url = String($("#clUrl")?.value ?? s.url ?? "").trim();
+  const jobDescription = String($("#clJd")?.value ?? s.jobDescription ?? "");
+  const customNotes = String($("#clNotes")?.value ?? s.customNotes ?? "");
+  s.url = url;
+  s.jobDescription = jobDescription;
+  s.customNotes = customNotes;
+  if (saveOnly) s.content = content;
+  s.busy = true;
+  s.error = null;
+  renderCoverDialog();
+  try {
+    const payload = {
+      applicationId: s.appId,
+      company: s.app.company,
+      role: s.app.role,
+      url,
+      jobDescription,
+      tone: s.tone,
+      customNotes,
+    };
+    if (saveOnly) payload.content = content;
+    const r = await fetch("/api/cover-letter", { method: "POST", headers: H, body: JSON.stringify(payload) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Couldn't save cover letter (HTTP ${r.status})`);
+    if (coverState !== s) return;
+    s.content = d.content || content;
+    s.savedName = d.fileName || "";
+    if (d.application) {
+      s.app = d.application;
+      const i = (TRACKING?.applications || []).findIndex((a) => a.id === d.application.id);
+      if (i >= 0) TRACKING.applications[i] = { ...TRACKING.applications[i], ...d.application };
+    }
+    await loadCoverLetters(s.appId);
+    toast(saveOnly ? "Cover letter version saved" : "Draft generated and saved");
+  } catch (err) {
+    if (coverState === s) {
+      s.error = err?.message || "Couldn't save cover letter";
+      toast(s.error);
+    }
+  } finally {
+    if (coverState === s) {
+      s.busy = false;
+      renderCoverDialog();
+    }
+  }
+}
+
 function renderTrackingCard() {
   if (!TRACKING) {
     if (trackingError) {
@@ -1383,6 +1582,7 @@ function renderTrackingCard() {
             <td>
               <div class="track-acts">
                 <label class="small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" data-marksent="${app.id}" ${markSent ? "checked" : ""}> Mark sent</label>
+                <button class="btn sm" data-coverletter="${app.id}">${ic("file")}Cover letter</button>
                 <input type="file" accept=".pdf,.docx,.md,.txt,.tex" data-cvfile="${app.id}" style="display:none">
                 <button class="btn sm" data-uploadcv="${app.id}">${ic("plus")}Upload CV version</button>
                 <button class="btn sm" data-usebase="${app.id}" ${TRACKING.baseResume ? "" : 'title="Upload a base resume in My profile first"'}>Use base resume</button>
@@ -1742,6 +1942,7 @@ async function loadToolsConfig() {
       ui.toolsEngine = c.browserEngine || "chrome";
       ui.toolsTelemetry = c.lightpandaTelemetry !== false;
       ui.toolsUsajobsEmail = c.usajobsEmail || "";
+      ui.toolsFreehireUrl = c.freehireUrl || "https://freehire.me";
     }
   } catch (e) {
     toolsError = e?.message || "Couldn't load tools config";
@@ -1779,11 +1980,15 @@ async function saveToolsEnvConfig() {
     };
     const key = ($("#toolsUsajobsKey")?.value ?? ui.toolsUsajobsKey).trim();
     if (key) payload.usajobsKey = key;
+    payload.freehireUrl = ($("#toolsFreehireUrl")?.value ?? ui.toolsFreehireUrl).trim();
+    const freehireToken = ($("#toolsFreehireToken")?.value ?? ui.toolsFreehireToken).trim();
+    if (freehireToken) payload.freehireToken = freehireToken;
     const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify(payload) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "Failed to save tools config");
     if (TOOLS_CFG) TOOLS_CFG.config = { ...(TOOLS_CFG.config || {}), ...d };
     ui.toolsUsajobsKey = "";
+    ui.toolsFreehireToken = "";
     toast("Saved scraper & agent config to .env");
   } catch (err) {
     toast(err.message);
@@ -1874,8 +2079,17 @@ function renderToolsConfigCard() {
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">USAJOBS_EMAIL
             <input id="toolsUsajobsEmail" type="email" value="${esc(ui.toolsUsajobsEmail)}" placeholder="you@example.com">
           </label>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">FREEHIRE_URL
+            <input id="toolsFreehireUrl" type="url" value="${esc(ui.toolsFreehireUrl || cfg.freehireUrl || "https://freehire.me")}" placeholder="https://freehire.me">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">FREEHIRE_TOKEN
+            <input id="toolsFreehireToken" type="password" value="${esc(ui.toolsFreehireToken)}" placeholder="${cfg.hasFreehireToken ? "Configured (enter to replace)" : "Optional — only if your instance requires it"}">
+          </label>
           <button class="btn primary" id="toolsSaveBtn" ${toolsSaving ? "disabled" : ""}>${toolsSaving ? "Saving…" : "Save config"}</button>
         </div>
+        <p class="small muted" style="margin:6px 0 0">Freehire’s public API is keyless; set <code>FREEHIRE_URL</code> for a self-hosted instance and <code>FREEHIRE_TOKEN</code> only if that instance asks for one. Values are saved to SQLite and <code>.env</code>.</p>
       </div>
     </div>`;
 }
@@ -2329,6 +2543,18 @@ document.addEventListener("input", (e) => {
   if (e.target.dataset?.fc) ui[e.target.dataset.fc] = e.target.value;
   if (e.target.id === "toolsUsajobsKey") ui.toolsUsajobsKey = e.target.value;
   if (e.target.id === "toolsUsajobsEmail") ui.toolsUsajobsEmail = e.target.value;
+  if (e.target.id === "toolsFreehireUrl") ui.toolsFreehireUrl = e.target.value;
+  if (e.target.id === "toolsFreehireToken") ui.toolsFreehireToken = e.target.value;
+  if (coverState) {
+    if (e.target.id === "clUrl") coverState.url = e.target.value;
+    else if (e.target.id === "clJd") coverState.jobDescription = e.target.value;
+    else if (e.target.id === "clNotes") coverState.customNotes = e.target.value;
+    else if (e.target.id === "clContent") {
+      coverState.content = e.target.value;
+      const saveBtn = $("#clSave");
+      if (saveBtn) saveBtn.disabled = coverState.busy || !e.target.value.trim();
+    }
+  }
 });
 document.addEventListener("change", (e) => {
   if (e.target.id === "baseResSeedOps") ui.baseRes.seedOpsCv = e.target.checked;
@@ -2347,6 +2573,7 @@ document.addEventListener("change", (e) => {
   }
   if (e.target.id === "scrapeBrowser") ui.scrapeBrowser = e.target.checked;
   if (e.target.id === "scrapeFirecrawl") ui.scrapeFirecrawl = e.target.checked;
+  if (e.target.id === "clTone" && coverState) coverState.tone = e.target.value;
   if (e.target.id === "pvCat") ui.pvCat = e.target.value;
   if (e.target.id === "scrapeUrl") ui.scrapeUrl = e.target.value;
   if (e.target.id === "pvName") ui.pvName = e.target.value;
@@ -2378,10 +2605,16 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#pfSave")) saveProfileForm();
   if (e.target.closest("#baseResUploadBtn")) uploadBaseResumeFile();
   if (e.target.closest("#baseResTextBtn")) saveBaseResumeText();
+  if (e.target.closest("#baseResAtsBtn")) runAtsCheck();
   if (e.target.closest("#trackSyncBtn")) syncTracking();
   if (e.target.closest("#trackToggleAdd")) { ui.track.showAdd = !ui.track.showAdd; render(true); }
   if (e.target.closest("#trackCancelAdd")) { ui.track.showAdd = false; render(true); }
   if (e.target.closest("#trackAddBtn")) addTrackedApp();
+  const coverBtn = e.target.closest("[data-coverletter]");
+  if (coverBtn) openCoverLetter(coverBtn.dataset.coverletter);
+  if (e.target.closest("#clClose") || e.target.closest("#clClose2")) closeCoverDialog();
+  if (e.target.closest("#clGenerate")) runCoverLetter(false);
+  if (e.target.closest("#clSave")) runCoverLetter(true);
   const trackFilter = e.target.closest("[data-trackfilter]");
   if (trackFilter) { ui.track.status = trackFilter.dataset.trackfilter; render(true); }
   const upCv = e.target.closest("[data-uploadcv]");
