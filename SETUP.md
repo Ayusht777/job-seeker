@@ -113,52 +113,57 @@ All tracking state and uploaded resumes are stored locally under `local-data/` (
 
 ---
 
-## 6. Firecrawl setup (optional Tier 3 scraper & `--verify` check)
+## 6. Firecrawl setup (optional Tier 3 scraper)
 
-The **Providers** URL scraper ([lib/job-scraper.mjs](lib/job-scraper.mjs)) runs **1) Direct HTTP / ATS API** → **2) Local `agent-browser`** → **3) Firecrawl**. Firecrawl is optional and configured via **Providers → Firecrawl Setup** or root `.env`:
+The **Providers** URL scraper ([lib/job-scraper.mjs](lib/job-scraper.mjs)) runs **1) Direct HTTP / ATS API** → **2) Local `agent-browser`** → **3) Firecrawl**. Firecrawl is optional. Pick a mode in **Providers → Firecrawl Setup** (persisted in SQLite and root `.env`, `chmod 600`) or set it directly in `.env`:
 
-1. **Cloud API key:**
-   Save `FIRECRAWL_API_KEY=fc-...` (and optionally `FIRECRAWL_URL=https://api.firecrawl.dev`) in **Providers → Firecrawl Setup** or in root `.env` (`chmod 600 .env`).
-2. **Local Self-Hosted Firecrawl (Docker Auto-setup):**
-   Click **Auto-setup Local Firecrawl (Docker)** in **Providers → Firecrawl Setup** (requires `git`, `docker`, `docker compose`). It clones `https://github.com/firecrawl/firecrawl.git` into `local-firecrawl/`, writes `local-firecrawl/.env` (`PORT=3002`, `HOST=0.0.0.0`, `USE_DB_AUTHENTICATION=false`), starts `docker compose up -d`, and writes `FIRECRAWL_URL=http://localhost:3002` to root `.env`.
-3. **Manual OS, Rust, and C/C++ prerequisites (Docker or native builds of `html-to-markdown`, `playwright`, `pdf`, `bullmq` / Redis / Postgres):**
-   - **Linux:**
-     - *Debian / Ubuntu:*
-       ```bash
-       sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev clang cmake libpq-dev git curl docker.io docker-compose-v2
-       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-       ```
-     - *Fedora / RHEL:*
-       ```bash
-       sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config openssl-devel clang cmake postgresql-devel git curl docker docker-compose-plugin
-       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-       ```
-     - *Arch Linux:*
-       ```bash
-       sudo pacman -Syu --needed base-devel pkgconf openssl clang cmake postgresql-libs git curl docker docker-compose
-       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-       ```
-   - **macOS:**
-     ```bash
-     xcode-select --install
-     brew install pkg-config openssl@3 cmake postgresql@16 git
-     brew install --cask docker   # or Colima: brew install docker docker-compose colima && colima start
-     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-     ```
-   - **Windows:**
-     - *WSL2 (recommended):* `wsl --install -d Ubuntu` with Docker Desktop WSL 2 engine, then run the Debian/Ubuntu steps.
-     - *Native PowerShell:*
-       ```powershell
-       winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-       winget install Kitware.CMake LLVM.LLVM ShiningLight.OpenSSL.Dev Git.Git Rustlang.Rustup Docker.DockerDesktop
-       rustup default stable-msvc
-       ```
-   - Then clone & start manually:
-     ```bash
-     git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
-     printf "PORT=3002\nHOST=0.0.0.0\nUSE_DB_AUTHENTICATION=false\n" > local-firecrawl/.env
-     cd local-firecrawl && docker compose up -d
-     ```
+| Mode | Behaviour |
+|---|---|
+| `local` | POST `FIRECRAWL_LOCAL_URL` (default `http://localhost:3002`) `/v2/scrape`; `/v1/scrape` is tried only on a 404. |
+| `cloud` | POST `FIRECRAWL_URL` (default `https://api.firecrawl.dev`) `/v2/scrape` with `Authorization: Bearer FIRECRAWL_API_KEY`; `/v1/scrape` only on a 404. |
+| `auto` (recommended) | Try Local v2 first; if it is unreachable or errors **and** a key is set, fall back to Cloud v2 automatically. |
+| `none` | Firecrawl disabled. |
+
+`FIRECRAWL_CLOUD` records the cloud usage policy: `auto` (default), `search` (cloud only for search), or `off` (never call cloud).
+
+```env
+FIRECRAWL_MODE=auto
+FIRECRAWL_LOCAL_URL=http://localhost:3002
+FIRECRAWL_URL=https://api.firecrawl.dev
+FIRECRAWL_API_KEY=fc-...
+FIRECRAWL_CLOUD=auto
+```
+
+### Cloud only
+
+Set **Mode = Cloud**, paste `FIRECRAWL_API_KEY`, and click **Test connection**. No local process is needed.
+
+### Local v2 (no Docker, no host installation by the dashboard)
+
+The dashboard never runs `cargo install`, Docker, or any installer for you. To self-host:
+
+1. **Prerequisites:** Rust (`cargo`) plus a C compiler/linker.
+   ```bash
+   # Debian / Ubuntu
+   sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev curl
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source "$HOME/.cargo/env"
+
+   # macOS
+   xcode-select --install && brew install pkg-config openssl@3
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y && source "$HOME/.cargo/env"
+
+   # Windows (PowerShell)
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install Rustlang.Rustup && rustup default stable-msvc
+   ```
+2. **Install and serve:**
+   ```bash
+   cargo install firecrawl-local
+   firecrawl-local serve            # http://localhost:3002
+   ```
+3. In **Providers → Firecrawl Setup**, set **Mode = Local v2** (or **Auto**) and keep `FIRECRAWL_LOCAL_URL=http://localhost:3002`, then click **Test connection**.
+
+The same commands are available under **Install firecrawl-local (No Docker)** in the dashboard.
 
 ---
 

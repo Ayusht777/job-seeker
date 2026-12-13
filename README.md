@@ -65,7 +65,7 @@ Open the **Providers** page in the dashboard to manage job sources (saved in `co
 
 1. **Tier 1 — Direct HTTP / ATS JSON API:** queries Greenhouse, Lever, and Ashby JSON APIs directly or fetches HTML/JSON-LD directly (no Firecrawl).
 2. **Tier 2 — Local browser (`agent-browser`):** renders JS-heavy pages locally if Tier 1 finds no jobs or hits a JS wall.
-3. **Tier 3 — Firecrawl (`/v1/scrape`):** optional last-resort markdown scrape via [lib/firecrawl.mjs](lib/firecrawl.mjs) when configured.
+3. **Tier 3 — Firecrawl (`/v2/scrape`, `/v1/scrape` on 404):** optional last-resort markdown scrape via [lib/firecrawl.mjs](lib/firecrawl.mjs) when configured.
 
 Click **+ Queue** on any scraped job to append it directly to `career-ops/data/pipeline.md` (with URL deduplication).
 
@@ -73,17 +73,35 @@ Click **+ Queue** on any scraped job to append it directly to `career-ops/data/p
 
 ## Firecrawl Setup (Optional)
 
-Firecrawl is only used as Tier 3 fallback in the URL scraper and as an optional pre-Playwright check during `career-ops/scan.mjs --verify`. Configure it from **Providers → Firecrawl Setup** or in root `.env`:
+Firecrawl is only used as the Tier 3 fallback in the URL scraper and as an optional pre-Playwright check during `career-ops/scan.mjs --verify`. Configure it from **Providers → Firecrawl Setup** (saved in SQLite + root `.env`) or directly in `.env`:
 
-1. **Cloud API key:**
-   ```env
-   FIRECRAWL_API_KEY=fc-your-key
-   # optional: FIRECRAWL_URL=https://api.firecrawl.dev
-   ```
-2. **Local Self-Hosted Firecrawl (Docker Auto-setup):**
-   Click **Auto-setup Local Firecrawl (Docker)** in **Providers → Firecrawl Setup**. Requires `git`, `docker`, and `docker compose`. It clones `https://github.com/firecrawl/firecrawl.git` into `local-firecrawl/`, writes `local-firecrawl/.env` (`PORT=3002`, `HOST=0.0.0.0`, `USE_DB_AUTHENTICATION=false`), runs `docker compose up -d`, and writes `FIRECRAWL_URL=http://localhost:3002` to root `.env`.
-3. **Manual / OS + Rust + C/C++ fallback:**
-   If Docker auto-setup cannot run, use the platform commands (Linux `apt`/`dnf`/`pacman`, macOS Homebrew + Xcode CLT, Windows WSL2/PowerShell + VS Build Tools + `rustup`) in **Providers → Local Firecrawl Setup Commands** or [SETUP.md](SETUP.md).
+```env
+FIRECRAWL_MODE=auto              # local | cloud | auto | none
+FIRECRAWL_LOCAL_URL=http://localhost:3002
+FIRECRAWL_URL=https://api.firecrawl.dev
+FIRECRAWL_API_KEY=fc-your-key    # required for cloud, optional for auto fallback
+FIRECRAWL_CLOUD=auto             # auto | search | off
+```
+
+| Mode | Behaviour |
+|---|---|
+| **Local v2** (`local`) | `POST /v2/scrape` to `FIRECRAWL_LOCAL_URL`; `/v1/scrape` only if v2 returns 404. |
+| **Cloud** (`cloud`) | `POST /v2/scrape` to `FIRECRAWL_URL` with `Bearer FIRECRAWL_API_KEY`; `/v1/scrape` only on 404. |
+| **Auto** (`auto`) | Local v2 first, then Cloud v2 when local is unreachable and a key is set. |
+
+`scrapeMarkdown()` returns `{ ok, url, markdown, metadata, source: "local" | "cloud", error }`, so callers know which tier answered.
+
+### Local v2 without Docker
+
+The dashboard never installs anything on the host. To self-host `firecrawl-local`:
+
+```bash
+# Prerequisites: Rust (cargo) + a C compiler/linker
+cargo install firecrawl-local
+firecrawl-local serve      # http://localhost:3002
+```
+
+Then choose **Mode = Local v2** (or **Auto**) and click **Test connection**. The dashboard's collapsible **Install firecrawl-local (No Docker)** guide lists the Rust/C-toolchain commands for Linux, macOS, and Windows.
 
 ---
 

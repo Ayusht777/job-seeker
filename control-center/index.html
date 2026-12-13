@@ -224,6 +224,7 @@ td.acts { white-space: nowrap; text-align: right; }
 .field textarea { min-height: 70px; resize: vertical; }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
 .field .help { font-weight: 400; color: var(--muted); font-size: 12px; }
+.codeblock { background: var(--surface-2); border: 1px solid var(--ring); border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow: auto; }
 .pf-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
 .chipset { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 99px; border: 1px solid var(--ring); background: var(--surface-2); font-size: 13px; cursor: pointer; user-select: none; }
@@ -550,7 +551,7 @@ const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}<
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -822,7 +823,7 @@ function renderOverview() {
     <div class="card next-card"><div class="eyebrow">Suggested next step</div><div class="headline">${esc(n.t)}</div><p>${esc(n.d)}</p>
       <div class="btns">${n.acts.map(actionBtn).join("")}${n.also ? `<button class="btn" data-nav="${n.also}">Browse the list ${ic("arrow")}</button>` : ""}</div></div>
   </div>
-  ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; add a Firecrawl API key or spin up free local Firecrawl (Docker) for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="providers">${ic("globe")}Set up Firecrawl</button></div>` : ""}
+  ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; choose Firecrawl Local v2, Cloud, or Auto for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="providers">${ic("globe")}Set up Firecrawl</button></div>` : ""}
   <section class="grid g4">
     ${stat("search", "Jobs scanned", fmt(o.scan.historyRows + a.scrape.seen), `last search ${ago(o.scan.lastAt)}`)}
     ${stat("inbox", "Waiting for review", fmt(o.pipeline.pending), `${fmt((o.pipeline.byRegion || {}).india || 0)} in India · ${fmt((o.pipeline.byRegion || {}).remote || 0)} remote · ${fmt((o.pipeline.byRegion || {}).abroad || 0)} abroad`)}
@@ -1708,90 +1709,33 @@ const STATUS_TXT = { opened: "Opened in Terminal", waiting: "Waiting for you", f
 // ---------- Providers & URL Scraper ----------
 let PROVIDERS = null, providersLoading = false, providersError = null, SCRAPE_RES = null, SCRAPING = false;
 let FIRECRAWL = null, fcLoading = false, fcError = null, FC_SAVING = false, FC_TESTING = false, FC_TEST_RES = null;
-const FC_COMMANDS = {
-  linux: [
-    {
-      title: "Debian / Ubuntu — C/C++ libraries, Rust (rustup/cargo), Docker & local Firecrawl",
-      code: `# 1. C/C++ compiler & libraries (for html-to-markdown, playwright, pdf, bullmq/redis/postgres)
-sudo apt-get update && sudo apt-get install -y \\
-  build-essential pkg-config libssl-dev clang cmake libpq-dev git curl
-
-# 2. Rust toolchain (rustup + cargo)
+const FC_LOCAL_GUIDE = {
+  prerequisites: `# Rust toolchain (provides cargo) + a C compiler/linker.
+# Debian / Ubuntu
+sudo apt-get update && sudo apt-get install -y build-essential pkg-config libssl-dev curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
-rustc --version && cargo --version
 
-# 3. Docker & Docker Compose plugin
-sudo apt-get install -y docker.io docker-compose-v2
-sudo usermod -aG docker "$USER"
-
-# 4. Clone & run self-hosted Firecrawl
-git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
-printf "PORT=3002\\nHOST=0.0.0.0\\nUSE_DB_AUTHENTICATION=false\\n" > local-firecrawl/.env
-cd local-firecrawl && docker compose up -d`,
-    },
-    {
-      title: "Fedora / RHEL — C/C++ libraries, Rust & Docker",
-      code: `sudo dnf install -y gcc gcc-c++ make pkgconf-pkg-config openssl-devel clang cmake postgresql-devel git curl docker docker-compose-plugin
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-source "$HOME/.cargo/env"
-sudo systemctl enable --now docker`,
-    },
-    {
-      title: "Arch Linux — C/C++ libraries, Rust & Docker",
-      code: `sudo pacman -Syu --needed base-devel pkgconf openssl clang cmake postgresql-libs git curl docker docker-compose
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-source "$HOME/.cargo/env"
-sudo systemctl enable --now docker`,
-    },
-  ],
-  macos: [
-    {
-      title: "macOS (Homebrew + Xcode CLT) — C/C++ libraries, Rust (rustup/cargo) & Docker",
-      code: `# 1. Xcode Command Line Tools (clang & Apple C/C++ headers)
+# macOS (Xcode CLT provides clang)
 xcode-select --install
-
-# 2. Homebrew C/C++ libraries (OpenSSL, pkg-config, cmake, libpq, git)
-brew install pkg-config openssl@3 cmake postgresql@16 git
-
-# 3. Rust toolchain (rustup + cargo)
+brew install pkg-config openssl@3
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
-rustc --version && cargo --version
 
-# 4. Docker Desktop (or lightweight Colima: brew install docker docker-compose colima && colima start)
-brew install --cask docker
-
-# 5. Clone & run local Firecrawl (containers include html-to-markdown, playwright, pdf, bullmq, redis, postgres)
-git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
-printf "PORT=3002\\nHOST=0.0.0.0\\nUSE_DB_AUTHENTICATION=false\\n" > local-firecrawl/.env
-cd local-firecrawl && docker compose up -d`,
-    },
-  ],
-  windows: [
-    {
-      title: "Windows — WSL2 (Ubuntu, recommended) or PowerShell + VS C++ Build Tools & Rust",
-      code: `# Option A (Recommended): WSL2 Ubuntu + Docker Desktop (WSL 2 engine), then run the Linux Debian/Ubuntu steps inside WSL2
-wsl --install -d Ubuntu
-
-# Option B (Native PowerShell): Visual Studio C++ Build Tools, CMake, Clang, OpenSSL, Git, Rust & Docker
+# Windows (PowerShell): VS C++ Build Tools + Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-winget install Kitware.CMake LLVM.LLVM ShiningLight.OpenSSL.Dev Git.Git
 winget install Rustlang.Rustup
-rustup default stable-msvc
-rustc --version; cargo --version
-winget install Docker.DockerDesktop
+rustup default stable-msvc`,
+  install: `# Install the standalone binary. No Docker, no cloned repo.
+cargo install firecrawl-local
 
-# Clone & start local Firecrawl
-git clone https://github.com/firecrawl/firecrawl.git local-firecrawl
-@"
-PORT=3002
-HOST=0.0.0.0
-USE_DB_AUTHENTICATION=false
-"@ | Set-Content -Encoding utf8 local-firecrawl\\.env
-cd local-firecrawl; docker compose up -d`,
-    },
-  ],
+# Start the local v2 API (defaults to http://localhost:3002)
+firecrawl-local serve
+
+# Verify from another terminal
+curl -s http://localhost:3002/v2/scrape \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://example.com","formats":["markdown"]}' | head -c 200`,
 };
 async function loadFirecrawl(syncUrl = false) {
   if (fcLoading) return; fcLoading = true; fcError = null;
@@ -1802,7 +1746,12 @@ async function loadFirecrawl(syncUrl = false) {
     } else {
       const prevNull = !FIRECRAWL;
       FIRECRAWL = await r.json();
-      if (prevNull || syncUrl) ui.fcUrl = FIRECRAWL.mode === "local" ? FIRECRAWL.url : "";
+      if (prevNull || syncUrl) {
+        ui.fcMode = FIRECRAWL.mode || "none";
+        ui.fcLocalUrl = FIRECRAWL.localUrl || "http://localhost:3002";
+        ui.fcUrl = FIRECRAWL.url || "https://api.firecrawl.dev";
+        ui.fcCloud = FIRECRAWL.firecrawlCloud || "auto";
+      }
     }
   } catch (e) {
     fcError = e?.message || "Couldn't load Firecrawl config";
@@ -1815,23 +1764,35 @@ async function saveFirecrawlConfig(clear = false) {
   FC_SAVING = true;
   if (page === "providers") render(true);
   try {
-    const payload = clear ? { clear: true } : { url: ($("#fcUrl")?.value ?? ui.fcUrl).trim() };
-    if (!clear) {
+    let payload;
+    if (clear) {
+      payload = { clear: true };
+    } else {
+      const mode = $("#fcMode")?.value || ui.fcMode || "auto";
+      payload = {
+        mode,
+        localUrl: ($("#fcLocalUrl")?.value ?? ui.fcLocalUrl ?? "").trim(),
+        url: ($("#fcUrl")?.value ?? ui.fcUrl ?? "").trim(),
+        firecrawlCloud: $("#fcCloud")?.value || ui.fcCloud || "auto",
+      };
       const key = ($("#fcApiKey")?.value ?? ui.fcApiKey).trim();
-      if (!key && !payload.url && !FIRECRAWL?.hasApiKey) {
-        toast("Enter a FIRECRAWL_API_KEY or a local FIRECRAWL_URL");
+      if (key) payload.apiKey = key;
+      if (mode === "cloud" && !key && !FIRECRAWL?.hasApiKey) {
+        toast("Cloud mode needs a FIRECRAWL_API_KEY");
         return;
       }
-      if (key) payload.apiKey = key;
     }
     const r = await fetch("/api/firecrawl-config", { method: "POST", headers: H, body: JSON.stringify(payload) });
-    const d = await r.json();
+    const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "Failed to save Firecrawl config");
     FIRECRAWL = d;
     ui.fcApiKey = "";
-    ui.fcUrl = d.mode === "local" ? d.url : "";
-    if (clear) FC_TEST_RES = null;
-    toast(clear ? "Cleared Firecrawl configuration" : "Saved Firecrawl config to .env");
+    ui.fcMode = d.mode || (clear ? "none" : ui.fcMode);
+    ui.fcLocalUrl = d.localUrl || "http://localhost:3002";
+    ui.fcUrl = d.url || "https://api.firecrawl.dev";
+    ui.fcCloud = d.firecrawlCloud || "auto";
+    if (clear) { FC_TEST_RES = null; ui.fcMode = "none"; }
+    toast(clear ? "Cleared Firecrawl configuration" : `Saved Firecrawl config (${d.mode})`);
   } catch (err) {
     toast(err.message);
   } finally {
@@ -1844,10 +1805,12 @@ async function testFirecrawl() {
   FC_TEST_RES = null;
   if (page === "providers") render(true);
   try {
-    const url = ($("#fcUrl")?.value ?? ui.fcUrl).trim();
+    const payload = {
+      mode: $("#fcMode")?.value || ui.fcMode || "auto",
+      localUrl: ($("#fcLocalUrl")?.value ?? ui.fcLocalUrl ?? "").trim(),
+      url: ($("#fcUrl")?.value ?? ui.fcUrl ?? "").trim(),
+    };
     const apiKey = ($("#fcApiKey")?.value ?? ui.fcApiKey).trim();
-    const payload = {};
-    if (url) payload.url = url;
     if (apiKey) payload.apiKey = apiKey;
     const r = await fetch("/api/firecrawl-test", { method: "POST", headers: H, body: JSON.stringify(payload) });
     FC_TEST_RES = await r.json();
@@ -1865,29 +1828,66 @@ function renderFirecrawlCard() {
     return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><span class="small muted">Loading…</span></div></div>`;
   }
   const fc = FIRECRAWL;
-  const statusTag = fc.mode === "cloud"
-    ? `<span class="tag ok">Cloud configured (${esc(fc.maskedKey)})</span>`
-    : fc.mode === "local"
-      ? `<span class="tag ok">Custom · ${esc(fc.url)}</span>`
-      : `<span class="tag stopped">Not configured</span>`;
+  const mode = ui.fcMode || fc.mode || "none";
+  const localRunning = fc.firecrawlLocalInstalled;
+  const statusTag = mode === "none"
+    ? `<span class="tag stopped">Not configured</span>`
+    : mode === "cloud"
+      ? `<span class="tag ok">Cloud${fc.hasApiKey ? ` (${esc(fc.maskedKey)})` : " · key missing"}</span>`
+      : mode === "local"
+        ? `<span class="tag ok">Local v2 · ${esc(ui.fcLocalUrl || fc.localUrl)}</span>`
+        : `<span class="tag ok">Auto: Local → Cloud</span>`;
+  const guide = ui.fcGuideOpen ? `
+      <div class="insight" style="margin-top:12px;display:block">
+        <div style="font-weight:600;margin-bottom:6px">Install firecrawl-local (No Docker)</div>
+        <p class="small muted" style="margin:0 0 8px">Prerequisites: Rust (cargo) and a C compiler/linker. Docker is not required.</p>
+        ${[
+          ["Prerequisites (Rust + C compiler)", FC_LOCAL_GUIDE.prerequisites],
+          ["Install & serve", FC_LOCAL_GUIDE.install],
+        ].map(([label, code], i) => `
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px">
+            <b class="small">${esc(label)}</b>
+            <button class="btn sm" data-fccopy="${i}">Copy</button>
+          </div>
+          <pre class="codeblock" style="white-space:pre-wrap;margin:6px 0 0">${esc(code)}</pre>`).join("")}
+        <p class="small muted" style="margin:8px 0 0">Then set <b>Mode = Local v2</b> (or Auto) and <b>FIRECRAWL_LOCAL_URL = http://localhost:3002</b>, and click <b>Test connection</b>.</p>
+      </div>` : "";
   return `
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Firecrawl Setup</h2>${statusTag}</div>
-      <p class="sub">Optional: configure a Firecrawl Cloud API key (<code>FIRECRAWL_API_KEY</code>) or a custom <code>FIRECRAWL_URL</code>. Direct fetch and <code>agent-browser</code> work without Firecrawl or Docker.</p>
+      <p class="sub">Optional JS-heavy fallback. <b>Local v2</b> uses a self-hosted <code>firecrawl-local</code> at <code>/v2/scrape</code>; <b>Cloud</b> uses <code>api.firecrawl.dev</code>; <b>Auto</b> tries Local first and falls back to Cloud when a key is set. Direct fetch and <code>agent-browser</code> work without Firecrawl.</p>
       <div class="pf-grid">
-        <label class="field">FIRECRAWL_API_KEY
-          <input id="fcApiKey" type="password" autocomplete="off" value="${esc(ui.fcApiKey)}" placeholder="${fc.hasApiKey ? `Saved (${esc(fc.maskedKey)}) — enter to replace` : "fc-..."}" data-fc="fcApiKey">
+        <label class="field">Mode
+          <select id="fcMode" data-fc="fcMode">
+            ${[["local", "Local v2"], ["cloud", "Cloud"], ["auto", "Auto: Local → Cloud fallback"], ["none", "Not configured"]]
+              .map(([v, t]) => `<option value="${v}" ${mode === v ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
         </label>
-        <label class="field">FIRECRAWL_URL <span class="help" style="display:inline">(optional; defaults to https://api.firecrawl.dev)</span>
-          <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl)}" placeholder="https://api.firecrawl.dev" data-fc="fcUrl">
+        <label class="field">FIRECRAWL_LOCAL_URL <span class="help" style="display:inline">(local v2 origin)</span>
+          <input id="fcLocalUrl" type="url" autocomplete="off" value="${esc(ui.fcLocalUrl || fc.localUrl || "http://localhost:3002")}" placeholder="http://localhost:3002" data-fc="fcLocalUrl">
+        </label>
+        <label class="field">FIRECRAWL_API_KEY
+          <input id="fcApiKey" type="password" autocomplete="off" value="${esc(ui.fcApiKey)}" placeholder="${fc.hasApiKey ? `Saved (${esc(fc.maskedKey)}) — enter to replace` : "fc-... (required for cloud, optional for auto)"}" data-fc="fcApiKey">
+        </label>
+        <label class="field">FIRECRAWL_URL <span class="help" style="display:inline">(cloud)</span>
+          <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl || fc.url || "https://api.firecrawl.dev")}" placeholder="https://api.firecrawl.dev" data-fc="fcUrl">
+        </label>
+        <label class="field">FIRECRAWL_CLOUD <span class="help" style="display:inline">(cloud usage policy)</span>
+          <select id="fcCloud" data-fc="fcCloud">
+            ${[["auto", "auto — local first, cloud on fallback/miss"], ["search", "search — cloud only for search"], ["off", "off — never call cloud"]]
+              .map(([v, t]) => `<option value="${v}" ${(ui.fcCloud || fc.firecrawlCloud || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}
+          </select>
         </label>
       </div>
       <div class="pf-actions">
         <button class="btn primary" id="fcSaveBtn" ${FC_SAVING ? "disabled" : ""}>${ic("check")}${FC_SAVING ? "Saving…" : "Save config"}</button>
         <button class="btn" id="fcTestBtn" ${FC_TESTING ? "disabled" : ""}>${ic("pulse")}${FC_TESTING ? "Testing…" : "Test connection"}</button>
+        <button class="btn" id="fcGuideBtn">${ic("globe")}${ui.fcGuideOpen ? "Hide" : "Install"} firecrawl-local (No Docker)</button>
         ${fc.configured ? `<button class="btn danger" id="fcClearBtn" ${FC_SAVING ? "disabled" : ""}>${ic("trash")}Clear</button>` : ""}
       </div>
-      ${FC_TEST_RES ? `<div class="insight" style="margin-top:12px">${ic(FC_TEST_RES.ok ? "check" : "x")}<span><b style="color:${FC_TEST_RES.ok ? "var(--good-ink)" : "var(--crit)"}">${FC_TEST_RES.ok ? "Connected" : "Connection failed"}</b>${FC_TEST_RES.status ? ` (HTTP ${FC_TEST_RES.status})` : ""}: ${esc(FC_TEST_RES.message)}</span></div>` : ""}
+      <p class="small muted" style="margin:8px 0 0">CLI detected: <b>firecrawl-local ${localRunning ? "installed" : "not installed"}</b>${localRunning ? "" : " — install it from the guide below, or use Cloud/Auto with an API key."}</p>
+      ${FC_TEST_RES ? `<div class="insight" style="margin-top:12px">${ic(FC_TEST_RES.ok ? "check" : "x")}<span><b style="color:${FC_TEST_RES.ok ? "var(--good-ink)" : "var(--crit)"}">${FC_TEST_RES.ok ? "Connected" : "Connection failed"}</b>${FC_TEST_RES.status ? ` (HTTP ${FC_TEST_RES.status})` : ""}${FC_TEST_RES.source ? ` · ${esc(FC_TEST_RES.source)}` : ""}: ${esc(FC_TEST_RES.message)}</span></div>` : ""}
+      ${guide}
     </div>`;
 }
 async function loadProviders() {
@@ -2587,7 +2587,7 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#fcSaveBtn")) saveFirecrawlConfig(false);
   if (e.target.closest("#fcClearBtn")) saveFirecrawlConfig(true);
   if (e.target.closest("#fcTestBtn")) testFirecrawl();
-  if (e.target.closest("#fcAutoSetupBtn")) startLocalFirecrawlSetup();
+  if (e.target.closest("#fcGuideBtn")) { ui.fcGuideOpen = !ui.fcGuideOpen; render(true); }
   if (e.target.closest("#toolsSaveBtn")) saveToolsEnvConfig();
   const mcpTog = e.target.closest("[data-mcptoggle]");
   if (mcpTog) toggleToolItem("mcp-toggle", mcpTog.dataset.mcptoggle, mcpTog.dataset.enable === "1");
@@ -2595,11 +2595,9 @@ document.addEventListener("click", (e) => {
   if (plugTog) toggleToolItem("plugin-toggle", plugTog.dataset.plugintoggle, plugTog.dataset.enable === "1");
   const skillTog = e.target.closest("[data-skilltoggle]");
   if (skillTog) toggleToolItem("skill-toggle", skillTog.dataset.skilltoggle, skillTog.dataset.enable === "1");
-  const fcTab = e.target.closest("[data-fctab]");
-  if (fcTab) { ui.fcTab = fcTab.dataset.fctab; render(true); }
   const fcCopy = e.target.closest("[data-fccopy]");
   if (fcCopy) {
-    const code = FC_COMMANDS[ui.fcTab]?.[+fcCopy.dataset.fccopy]?.code || "";
+    const code = fcCopy.dataset.fccopy === "0" ? FC_LOCAL_GUIDE.prerequisites : FC_LOCAL_GUIDE.install;
     if (code) navigator.clipboard?.writeText(code).then(() => toast("Copied setup commands")).catch(() => toast("Copy failed — select text manually"));
   }
   if (e.target.closest("#pfSave")) saveProfileForm();

@@ -749,106 +749,6 @@ function startJob(action, { input, permissionMode, modelPref }) {
   return job;
 }
 
-function runSetupStep(job, bin, args, cwd) {
-  return new Promise((resolve, reject) => {
-    if (job.status === "stopping") return reject(new Error("Stopped by user"));
-    emit(job, `$ ${bin} ${args.join(" ")}   (in ${path.relative(ROOT, cwd) || "."})`, "sys");
-    const proc = spawn(bin, args, {
-      cwd,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
-    });
-    job.proc = proc;
-    job.pid = proc.pid;
-
-    const pipeLines = (stream) => {
-      let buf = "";
-      stream.on("data", (d) => {
-        buf += d.toString();
-        let idx;
-        while ((idx = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, idx).replace(/\x1b\[[0-9;]*m/g, "").trimEnd();
-          buf = buf.slice(idx + 1);
-          if (line.trim()) emit(job, line, "out");
-        }
-      });
-      stream.on("end", () => {
-        const rem = buf.replace(/\x1b\[[0-9;]*m/g, "").trim();
-        if (rem) emit(job, rem, "out");
-      });
-    };
-    pipeLines(proc.stdout);
-    pipeLines(proc.stderr);
-
-    proc.on("error", (err) => {
-      if (job.proc === proc) job.proc = null;
-      reject(err);
-    });
-    proc.on("close", (code, signal) => {
-      if (job.proc === proc) job.proc = null;
-      if (job.status === "stopping") return reject(new Error("Stopped by user"));
-      if (code === 0) return resolve();
-      reject(new Error(`${bin} ${args[0] || ""} exited with ${code ?? signal}`));
-    });
-  });
-}
-
-async function runFirecrawlLocalSetup(job) {
-  const finish = (status, code, msg, kind = "sys") => {
-    if (msg) emit(job, msg, kind);
-    job.exitCode = code;
-    job.endedAt = Date.now();
-    job.status = status;
-    job.proc = null;
-    emit(job, `exit ${code} · ${job.status}`, "sys");
-    saveHistory(job);
-    notify(job, "end");
-  };
-
-  try {
-    emit(job, "Checking prerequisites: git, docker, docker compose…", "sys");
-    const prereqs = await detectPrereqs();
-    const missing = [];
-    if (!prereqs.git) missing.push("git");
-    if (!prereqs.docker) missing.push("docker");
-    if (!prereqs.compose) missing.push("docker compose");
-
-    if (missing.length) {
-      emit(job, `Missing required tools for Docker auto-setup: ${missing.join(", ")}`, "err");
-      emit(job, "Install Docker + Docker Compose (and git), or follow the manual OS/Rust/C-libs setup commands in Providers → Local Firecrawl Setup Commands (Linux, macOS, Windows) or SETUP.md.", "err");
-      emit(job, "Native builds also require Rust (rustup, cargo) and C/C++ build libraries (build-essential, pkg-config, libssl-dev, clang, cmake, libpq-dev on Linux; Xcode CLT + brew openssl@3/pkg-config/cmake on macOS; VS C++ Build Tools + OpenSSL on Windows).", "sys");
-      return finish("failed", 1);
-    }
-
-    if (fs.existsSync(path.join(LOCAL_FIRECRAWL_DIR, ".git"))) {
-      await runSetupStep(job, "git", ["pull", "--ff-only"], LOCAL_FIRECRAWL_DIR);
-    } else if (fs.existsSync(LOCAL_FIRECRAWL_DIR) && fs.readdirSync(LOCAL_FIRECRAWL_DIR).length > 0) {
-      return finish("failed", 1, "local-firecrawl/ exists and is not a git repository. Remove or rename it, then retry.", "err");
-    } else {
-      await runSetupStep(job, "git", ["clone", "https://github.com/firecrawl/firecrawl.git", "local-firecrawl"], ROOT);
-    }
-
-    const localEnvPath = writeLocalFirecrawlEnv();
-    emit(job, `Wrote ${path.relative(ROOT, localEnvPath)} (PORT=3002, HOST=0.0.0.0, USE_DB_AUTHENTICATION=false)`, "sys");
-
-    const composeV2 = await new Promise((resolve) => {
-      execFile("docker", ["compose", "version"], { timeout: 2500 }, (err) => resolve(!err));
-    });
-    if (composeV2) {
-      await runSetupStep(job, "docker", ["compose", "up", "-d"], LOCAL_FIRECRAWL_DIR);
-    } else {
-      await runSetupStep(job, "docker-compose", ["up", "-d"], LOCAL_FIRECRAWL_DIR);
-    }
-
-    saveFirecrawlEnv({ url: "http://localhost:3002" });
-    emit(job, "Saved FIRECRAWL_URL=http://localhost:3002 in root .env and updated running server config.", "sys");
-    return finish("ok", 0, "✓ Local Firecrawl is starting at http://localhost:3002. Click 'Test connection' in Providers to verify readiness.");
-  } catch (err) {
-    if (job.status === "stopping") return finish("stopped", 1, "Local Firecrawl setup stopped.", "sys");
-    return finish("failed", 1, `Local Firecrawl setup failed: ${err?.message || String(err)}`, "err");
-  }
-}
 
 // ---------- Cheap best-CV build ----------
 // One Claude reply (no tools, no connectors, short system prompt) writes the LaTeX; compiling and checking
@@ -2770,16 +2670,37 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/firecrawl-config") {
       const b = await body(req).catch(() => ({}));
+      const clearing = Boolean(b.clear) || String(b.mode || "").trim().toLowerCase() === "none";
       try {
         saveFirecrawlEnv({
-          apiKey: b.apiKey,
-          url: b.url,
-          clear: Boolean(b.clear),
+          mode: clearing ? undefined : b.mode,
+          localUrl: clearing ? undefined : b.localUrl,
+          url: clearing ? undefined : b.url,
+          apiKey: clearing ? undefined : b.apiKey,
+          firecrawlCloud: clearing ? undefined : b.firecrawlCloud,
+          clear: clearing,
         });
+        const status = await getFirecrawlStatus();
         try {
-          setSetting("firecrawl_config", b.clear ? null : { url: b.url || "", hasApiKey: Boolean(b.apiKey) });
+          if (clearing) {
+            setSetting("firecrawl_config", null);
+          } else {
+            const prev = getSetting("firecrawl_config", null);
+            const prevKey = prev && typeof prev === "object" && typeof prev.firecrawlApiKey === "string" ? prev.firecrawlApiKey : "";
+            const nextKey = b.apiKey ? String(b.apiKey).trim() : prevKey;
+            setSetting("firecrawl_config", {
+              mode: status.mode,
+              localUrl: status.localUrl,
+              url: status.url,
+              firecrawlCloud: status.firecrawlCloud,
+              hasApiKey: status.hasApiKey,
+              // Keep the key in SQLite so the dashboard survives an .env wipe;
+              // only the masked value is ever returned to the browser.
+              ...(nextKey ? { firecrawlApiKey: nextKey } : {}),
+            });
+          }
         } catch {}
-        return json(res, 200, { ok: true, ...(await getFirecrawlStatus()) });
+        return json(res, 200, { ok: true, ...status });
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
@@ -2787,7 +2708,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && url.pathname === "/api/firecrawl-test") {
       const b = await body(req).catch(() => ({}));
-      const r = await testFirecrawlConnection({ url: b.url, apiKey: b.apiKey });
+      const r = await testFirecrawlConnection({
+        mode: b.mode,
+        localUrl: b.localUrl,
+        url: b.url,
+        apiKey: b.apiKey,
+      });
       return json(res, 200, r);
     }
 
@@ -3047,6 +2973,14 @@ try {
     if (savedTools.usajobsEmail && !process.env.USAJOBS_EMAIL) process.env.USAJOBS_EMAIL = String(savedTools.usajobsEmail);
     if (savedTools.freehireUrl && !process.env.FREEHIRE_URL) process.env.FREEHIRE_URL = String(savedTools.freehireUrl);
     if (savedTools.freehireToken && !process.env.FREEHIRE_TOKEN) process.env.FREEHIRE_TOKEN = String(savedTools.freehireToken);
+  }
+  const savedFirecrawl = getSetting("firecrawl_config", null);
+  if (savedFirecrawl && typeof savedFirecrawl === "object") {
+    if (savedFirecrawl.mode && !process.env.FIRECRAWL_MODE) process.env.FIRECRAWL_MODE = String(savedFirecrawl.mode);
+    if (savedFirecrawl.localUrl && !process.env.FIRECRAWL_LOCAL_URL) process.env.FIRECRAWL_LOCAL_URL = String(savedFirecrawl.localUrl);
+    if (savedFirecrawl.url && !process.env.FIRECRAWL_URL) process.env.FIRECRAWL_URL = String(savedFirecrawl.url);
+    if (savedFirecrawl.firecrawlCloud && !process.env.FIRECRAWL_CLOUD) process.env.FIRECRAWL_CLOUD = String(savedFirecrawl.firecrawlCloud);
+    if (savedFirecrawl.firecrawlApiKey && !process.env.FIRECRAWL_API_KEY) process.env.FIRECRAWL_API_KEY = String(savedFirecrawl.firecrawlApiKey);
   }
   syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
 } catch (err) {
