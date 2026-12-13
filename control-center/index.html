@@ -1853,6 +1853,7 @@ function renderToolsConfigCard() {
             <select id="toolsProvider">
               <option value="agy" ${(ui.toolsProvider || cfg.agentProvider) === "agy" ? "selected" : ""}>agy</option>
               <option value="claude" ${(ui.toolsProvider || cfg.agentProvider) === "claude" ? "selected" : ""}>claude</option>
+              <option value="opencode" ${(ui.toolsProvider || cfg.agentProvider) === "opencode" ? "selected" : ""}>opencode</option>
             </select>
           </label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">AGENT_BROWSER_ENGINE

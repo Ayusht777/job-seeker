@@ -285,8 +285,8 @@ function updateRootEnv(updates) {
 
 const AGENT_PROVIDER = (() => {
   const raw = (process.env.AGENT_PROVIDER || "").trim().toLowerCase();
-  if (raw === "agy" || raw === "claude") return raw;
-  return onPath("agy") && !onPath("claude") ? "agy" : "claude";
+  if (raw === "agy" || raw === "claude" || raw === "opencode") return raw;
+  return onPath("agy") && !onPath("claude") ? "agy" : onPath("opencode") && !onPath("claude") ? "opencode" : "claude";
 })();
 
 function parseAgyModelsOutput(raw) {
@@ -303,6 +303,18 @@ function parseAgyModelsOutput(raw) {
 
 function discoverConnectedModels(force = false) {
   if (connectedModelsCache?.length && !force) return Promise.resolve(connectedModelsCache);
+  if (AGENT_PROVIDER === "opencode" && onPath("opencode")) {
+    if (connectedModelsPending && !force) return connectedModelsPending;
+    connectedModelsPending = new Promise((resolve) => {
+      execFile("opencode", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+        const models = String(stdout || "").replace(/\r/g, "\n").split("\n").map((l) => l.trim()).filter((l) => /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l)).map((id) => ({ id, label: id }));
+        if (models.length) connectedModelsCache = models;
+        connectedModelsPending = null;
+        resolve(connectedModelsCache || []);
+      });
+    });
+    return connectedModelsPending;
+  }
   if (AGENT_PROVIDER !== "agy" || !onPath("agy")) {
     connectedModelsCache = CLAUDE_MODELS;
     return Promise.resolve(connectedModelsCache);
@@ -387,8 +399,24 @@ function saveHistory(job) {
 
 // Turn claude/agy stream-json events into readable lines.
 function renderAgentEvent(job, obj) {
-  const sid = obj.conversation_id || obj.session_id;
+  const sid = obj.conversation_id || obj.session_id || obj.sessionID;
   if (sid) job.sessionId = sid;
+  if (AGENT_PROVIDER === "opencode") {
+    if (obj.type === "error") {
+      job.agentFailed = true;
+      emit(job, obj.error?.message || obj.message || "OpenCode error", "err");
+      return;
+    }
+    const txt = obj.part?.text || (obj.type === "text" ? obj.text : null);
+    if (txt && String(txt).trim()) {
+      const clean = captureFacts(job, String(txt));
+      if (clean.trim()) { emit(job, clean, "ai"); job.lastAi = clean; }
+    }
+    if (obj.part?.type === "tool" && obj.part?.tool) {
+      emit(job, `${obj.part.tool}`, "tool");
+    }
+    return;
+  }
   if (obj.type === "system" && obj.subtype === "init") return;
   if (obj.type === "assistant") {
     for (const c of obj.message?.content || []) {
@@ -593,8 +621,16 @@ function agentNote(action, context = {}) {
   ].filter(Boolean).join("\n\n");
 }
 
-function agentArgv(action, mode, resumeId, model, context = {}) {
+function agentArgv(action, mode, resumeId, model, context = {}, promptText = "") {
   const note = agentNote(action, context);
+  if (AGENT_PROVIDER === "opencode") {
+    const argv = ["opencode", "run", "--format", "json"];
+    if (mode === "auto") argv.push("--auto");
+    if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
+    if (resumeId) argv.push("--session", resumeId);
+    argv.push(promptText ? `${promptText}\n\n${note}` : note);
+    return argv;
+  }
   if (AGENT_PROVIDER === "agy") {
     const agyMode = mode === "acceptEdits" ? "accept-edits" : mode === "plan" ? "plan" : "auto";
     const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
@@ -630,8 +666,9 @@ function runProcess(job, argv, firstMessage) {
     notify(job, "end");
     return;
   }
+  const usesStdin = job.kind === "claude" && AGENT_PROVIDER !== "opencode";
   const proc = spawn(bin, argv.slice(1), {
-    cwd: repo.dir, detached: true, stdio: [job.kind === "claude" ? "pipe" : "ignore", "pipe", "pipe"],
+    cwd: repo.dir, detached: true, stdio: [usesStdin ? "pipe" : "ignore", "pipe", "pipe"],
     env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
   });
   job.proc = proc;
@@ -639,7 +676,7 @@ function runProcess(job, argv, firstMessage) {
   job.status = "running";
   job.endedAt = null;
   job.agentFailed = false;
-  if (firstMessage != null) sendMessage(job, firstMessage);
+  if (firstMessage != null && usesStdin) sendMessage(job, firstMessage);
 
   let buf = "";
   proc.stdout.on("data", (d) => {
@@ -694,7 +731,7 @@ function startJob(action, { input, permissionMode, modelPref }) {
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
   const model = AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
-  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx);
+  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, rawPrompt);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
     argv, cwd: repo.dir, mode, model: model || "default", effort: action.effort || null, input: input || null,
@@ -938,7 +975,7 @@ function replyToJob(job, text) {
   if (!resumeModel && job.model && job.model !== "default") job.model = "default";
   const noteCtx = { appFolder: job.trackingFolder || null };
   const resumedPrompt = AGENT_PROVIDER === "agy" ? `${text}\n\n${agentNote(action, noteCtx)}` : text;
-  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx), resumedPrompt);
+  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx, text), resumedPrompt);
   notify(job, "state");
 }
 
@@ -1919,7 +1956,7 @@ const server = http.createServer(async (req, res) => {
         const updates = {};
         const prev = getSetting("tools_config", {}) || {};
         const nextCfg = { ...(typeof prev === "object" && prev ? prev : {}) };
-        if (b.agentProvider === "agy" || b.agentProvider === "claude") {
+        if (b.agentProvider === "agy" || b.agentProvider === "claude" || b.agentProvider === "opencode") {
           updates.AGENT_PROVIDER = b.agentProvider;
           nextCfg.agentProvider = b.agentProvider;
         }
