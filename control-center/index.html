@@ -129,7 +129,7 @@ section { margin-top: 16px; }
 
 /* Buttons */
 a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: #fff; }
-.btn { display: inline-flex; align-items: center; gap: 7px; border-radius: 10px; padding: 8px 14px; border: 1px solid var(--ring); background: var(--surface); cursor: pointer; font-weight: 550; white-space: nowrap; transition: background .12s, border-color .12s, transform .05s; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; line-height: 1.2; border-radius: 10px; padding: 8px 14px; border: 1px solid var(--ring); background: var(--surface); cursor: pointer; font-weight: 550; white-space: nowrap; user-select: none; transition: background .12s, border-color .12s, transform .05s; }
 .btn:hover { border-color: var(--accent); }
 .btn:active { transform: translateY(1px); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -137,9 +137,11 @@ a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: #fff; }
 .btn.ai { background: var(--ai); border-color: var(--ai); color: #fff; }
 .btn.ghost { background: transparent; }
 .btn.sm { padding: 5px 10px; font-size: 12.5px; border-radius: 8px; }
+.btn.icon-btn { padding: 6px; }
 .btn.danger { color: var(--crit); }
 .btn:disabled { opacity: .6; cursor: default; }
 .btn svg.i { width: 16px; height: 16px; }
+td.acts .btn + .btn { margin-left: 4px; }
 .tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
 .tag svg.i { width: 13px; height: 13px; }
 .tag.free { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good-ink); }
@@ -439,7 +441,7 @@ td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overf
 <div class="drawer" id="drawer" aria-live="polite">
   <header>
     <div class="txt"><div class="small muted" id="dRepo"></div><h2 id="dTitle">Run</h2><div class="small muted" id="dMeta"></div></div>
-    <button class="btn sm ghost" id="dClose" title="Close (Esc)">✕</button>
+    <button type="button" class="btn sm ghost icon-btn" id="dClose" title="Close (Esc)" aria-label="Close drawer"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
   <div class="progress" id="dProg"><i></i></div>
   <div class="feed" id="feed"></div>
@@ -452,7 +454,7 @@ td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overf
   <footer>
     <span id="dStatus"></span>
     <span style="flex:1"></span>
-    <button class="btn sm" id="dFinish" style="display:none" title="End this conversation (closes any browser Claude opened)">✓ Finish</button>
+    <button type="button" class="btn sm" id="dFinish" style="display:none" title="End this conversation (closes any browser Claude opened)"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Finish</button>
     <button class="btn sm danger" id="dStop">Stop</button>
   </footer>
 </div>
@@ -561,7 +563,7 @@ const ICONS = {
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
-const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}</svg>`;
+const ic = (n) => `<svg class="i" aria-hidden="true" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}</svg>`;
 
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
@@ -1084,7 +1086,7 @@ function renderProfile() {
         <b>${esc(x.type === "experience" ? x.employer : x.title)}</b>${x.date ? ` <span class="muted">· ${esc(x.date)}</span>` : ""}
         ${x.detail ? `<div class="d">${esc(x.detail)}</div>` : ""}${x.tools ? `<div class="d">Tools: ${esc(x.tools)}</div>` : ""}
         <div class="m">Added ${ago(x.addedAt)}${x.source ? ` from a chat (${x.source.jobId ? `<span data-open="${esc(x.source.jobId)}" style="color:var(--accent-ink);cursor:pointer;text-decoration:underline">${esc(x.source.label)}</span>` : esc(x.source.label)})` : ""}${x.updatedAt ? ` · edited ${ago(x.updatedAt)}` : ""}</div></div>
-        <button class="btn sm ghost" data-pfedit="${x.id}" title="Edit">${ic("edit")}</button><button class="btn sm ghost danger" data-pfdel="${x.id}" title="Remove from both tools">${ic("trash")}</button></div>`).join("")}`).join("")
+        <button type="button" class="btn sm ghost icon-btn" data-pfedit="${x.id}" title="Edit" aria-label="Edit ${esc(x.title || "fact")}">${ic("edit")}</button><button type="button" class="btn sm ghost danger icon-btn" data-pfdel="${x.id}" title="Remove from both tools" aria-label="Remove ${esc(x.title || "fact")}">${ic("trash")}</button></div>`).join("")}`).join("")
     : `<div class="empty"><div class="ic">${ic("user")}</div><h3>Nothing added yet</h3>Use the form above to add a skill, project, certification or achievement.</div>`}</div>
 
   <div class="section-title"><h2>Your profile today</h2><div class="seg">${[["aio", "ai-job-search profile"], ["ops", "career-ops CV"]].map(([k, l]) => `<button data-pfview="${k}" class="${f.view === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
