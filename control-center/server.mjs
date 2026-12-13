@@ -13,6 +13,24 @@ import { usageReport } from "./usage.mjs";
 import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
 import { LOCAL_FIRECRAWL_DIR, detectPrereqs, getFirecrawlStatus, saveFirecrawlEnv, testFirecrawlConnection, writeLocalFirecrawlEnv } from "../lib/firecrawl.mjs";
+import {
+  BASE_RESUME_DIR,
+  APPS_DIR,
+  initDb,
+  getActiveBaseResume,
+  saveBaseResume,
+  upsertApplication,
+  listApplications,
+  getApplication,
+  updateApplicationStatus,
+  attachResumeVersion,
+  getResumeVersionFile,
+  getBaseResumeFile,
+  syncFromFiles,
+  getSetting,
+  setSetting,
+  getAllSettings,
+} from "../lib/tracking-db.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -60,6 +78,10 @@ const DEFAULT_PROVIDERS = [
 ];
 function loadProviders() {
   try {
+    const fromDb = getSetting("providers", null);
+    if (Array.isArray(fromDb)) return fromDb;
+  } catch {}
+  try {
     const raw = fs.readFileSync(PROVIDERS_FILE, "utf8");
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) return parsed;
@@ -68,6 +90,9 @@ function loadProviders() {
 }
 function saveProviders(list) {
   fs.writeFileSync(PROVIDERS_FILE, JSON.stringify(list, null, 2));
+  try {
+    setSetting("providers", list);
+  } catch {}
 }
 const profile = createProfileStore({ dir: path.join(HERE, "profile"), repos: REPOS });
 const HISTORY = path.join(HERE, "runs.jsonl");
@@ -137,6 +162,127 @@ function onPath(cmd) {
     }
   }
   return null;
+}
+
+function execCmd(cmd, args, timeout = 10000) {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        stdout: String(stdout || ""),
+        stderr: String(stderr || (err ? err.message : "")),
+      });
+    });
+  });
+}
+
+function parseMcpList(raw) {
+  const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
+  const servers = [];
+  for (const line of clean.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || /^NAME\s+TYPE\s+STATUS/i.test(trimmed)) continue;
+    const m = trimmed.match(/^(\S+)\s+(\S+)\s+(\S+)\s+(.+)$/);
+    if (m) servers.push({ name: m[1], type: m[2], status: m[3], target: m[4].trim() });
+  }
+  return servers;
+}
+
+function parsePluginList(raw) {
+  const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
+  const plugins = [];
+  for (const line of clean.split("\n")) {
+    const m = line.trim().match(/^-\s+([a-zA-Z0-9._-]+)\s*\(([^)]+)\)/);
+    if (!m) continue;
+    const parts = m[2].split(",").map((s) => s.trim());
+    plugins.push({
+      name: m[1],
+      enabled: (parts[0] || "").toLowerCase() === "enabled",
+      version: parts[1] || "",
+    });
+  }
+  return plugins;
+}
+
+function listSkills() {
+  const enabledDir = path.join(ROOT, ".agents/skills");
+  const disabledDir = path.join(ROOT, ".agents/skills-disabled");
+  const byName = new Map();
+  try {
+    for (const d of fs.readdirSync(enabledDir, { withFileTypes: true })) {
+      if (d.isDirectory() || d.isSymbolicLink()) byName.set(d.name, true);
+    }
+  } catch {}
+  try {
+    for (const d of fs.readdirSync(disabledDir, { withFileTypes: true })) {
+      if ((d.isDirectory() || d.isSymbolicLink()) && !byName.has(d.name)) {
+        byName.set(d.name, false);
+      }
+    }
+  } catch {}
+  try {
+    const disabledList = getSetting("disabled_skills", []);
+    if (Array.isArray(disabledList)) {
+      for (const name of disabledList) {
+        if (typeof name === "string" && name && !byName.has(name)) {
+          byName.set(name, false);
+        }
+      }
+    }
+  } catch {}
+  return [...byName.entries()]
+    .map(([name, enabled]) => ({ name, enabled }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function getToolsConfig() {
+  const agyAvailable = !!onPath("agy");
+  let mcpServers = [];
+  let plugins = [];
+  if (agyAvailable) {
+    const [mcpRes, pluginRes] = await Promise.all([
+      execCmd("agy", ["mcp", "list"]),
+      execCmd("agy", ["plugin", "list"]),
+    ]);
+    if (mcpRes.ok) mcpServers = parseMcpList(mcpRes.stdout);
+    if (pluginRes.ok) plugins = parsePluginList(pluginRes.stdout);
+  }
+  return {
+    agyAvailable,
+    mcpServers,
+    plugins,
+    skills: listSkills(),
+    config: {
+      agentProvider: process.env.AGENT_PROVIDER || AGENT_PROVIDER,
+      browserEngine: process.env.AGENT_BROWSER_ENGINE || "chrome",
+      lightpandaTelemetry: process.env.LIGHTPANDA_DISABLE_TELEMETRY !== "false",
+      usajobsEmail: process.env.USAJOBS_API_KEY ? (process.env.USAJOBS_EMAIL || "") : (process.env.USAJOBS_EMAIL || ""),
+      hasUsajobsKey: !!process.env.USAJOBS_API_KEY,
+      lightpandaInstalled: !!onPath("lightpanda"),
+    },
+  };
+}
+
+function updateRootEnv(updates) {
+  const entries = Object.entries(updates || {}).filter(([, v]) => v !== undefined);
+  if (!entries.length) return;
+  const envPath = path.join(ROOT, ".env");
+  const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  const seen = new Set();
+  const nextLines = lines.map((line) => {
+    const m = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+    if (!m || !Object.prototype.hasOwnProperty.call(updates, m[1])) return line;
+    seen.add(m[1]);
+    return `${m[1]}=${updates[m[1]]}`;
+  });
+  for (const [k, v] of entries) {
+    if (!seen.has(k)) nextLines.push(`${k}=${v}`);
+    process.env[k] = String(v);
+  }
+  const content = nextLines.filter((l, i, arr) => i < arr.length - 1 || l !== "").join("\n") + "\n";
+  fs.writeFileSync(envPath, content, "utf8");
+  fs.chmodSync(envPath, 0o600);
 }
 
 const AGENT_PROVIDER = (() => {
@@ -336,12 +482,121 @@ function pickModel(action, pref) {
   if (pref === "sonnet") return "sonnet";
   return action.model || null; // null = your default model
 }
-function agentNote(action) {
-  return [action.autoSubmit ? AUTO_APPLY_NOTE : CHAT_NOTE, factNote(), action.lean ? LEAN_FORM_NOTE : ""].filter(Boolean).join("\n\n");
+const TRACKED_JOB_ACTIONS = new Set(["ops-eval-url-ai", "ops-fill-form", "ops-auto-apply", "aio-apply-ai", "aio-fill-form"]);
+const ALLOWED_RESUME_EXTS = new Set([".pdf", ".docx", ".md", ".txt", ".tex"]);
+const MAX_RESUME_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_RESUME_BODY_BYTES = 15 * 1024 * 1024;
+
+function safeHeaderFilename(name, fallback = "resume.pdf") {
+  const cleaned = path.basename(String(name || "").trim()).replace(/[\r\n"\\/\0]+/g, "_").trim();
+  return cleaned || fallback;
 }
 
-function agentArgv(action, mode, resumeId, model) {
-  const note = agentNote(action);
+function contentTypeForExt(ext) {
+  const e = String(ext || "").toLowerCase();
+  if (e === ".pdf") return "application/pdf";
+  if (e === ".docx") return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (e === ".md") return "text/markdown; charset=utf-8";
+  if (e === ".txt" || e === ".tex") return "text/plain; charset=utf-8";
+  return "application/octet-stream";
+}
+
+function decodeBase64Payload(rawBase64) {
+  const stripped = String(rawBase64 || "").replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+  if (!stripped || !/^[A-Za-z0-9+/=]+$/.test(stripped) || stripped.length % 4 !== 0) {
+    throw new Error("Invalid base64 file payload");
+  }
+  const buf = Buffer.from(stripped, "base64");
+  if (!buf.length) throw new Error("Decoded file is empty");
+  if (buf.length > MAX_RESUME_UPLOAD_BYTES) throw new Error(`File exceeds ${MAX_RESUME_UPLOAD_BYTES / (1024 * 1024)} MB limit`);
+  return buf;
+}
+
+function resolveJobMetaForUrl(jobUrl) {
+  const k = normUrl(jobUrl);
+  try {
+    const existing = listApplications().applications.find((a) => a.norm_url && a.norm_url === k);
+    if (existing) {
+      return {
+        company: existing.company,
+        role: existing.role,
+        location: existing.location || "",
+        status: existing.status || "pending",
+        source: existing.source || "manual",
+      };
+    }
+  } catch {}
+  try {
+    const pipe = read(path.join(REPOS.ops.dir, "data/pipeline.md")) || "";
+    for (const rawLine of pipe.replace(/\r\n/g, "\n").split("\n")) {
+      const line = rawLine.trim();
+      if (!line.startsWith("- [ ] ") && !/^- \[x\] /i.test(line)) continue;
+      const parts = splitPipeFields(line);
+      if (parts[0] && normUrl(parts[0]) === k) {
+        const location = parts.slice(3).find((c) => c && !PIPE_META_RE.test(c)) || "";
+        return { company: parts[1] || "", role: parts[2] || "", location, source: "career-ops-pipeline" };
+      }
+    }
+  } catch {}
+  try {
+    const doc = JSON.parse(read(path.join(REPOS.aio.dir, "job_scraper/seen_jobs.json")) || "{}");
+    const seen = doc && typeof doc === "object" && "seen" in doc ? doc.seen : doc;
+    for (const e of Object.values(seen && typeof seen === "object" ? seen : {})) {
+      if (e && typeof e === "object" && e.url && normUrl(e.url) === k) {
+        return { company: e.company || "", role: e.title || "", location: e.location || "", source: "ai-job-search" };
+      }
+    }
+  } catch {}
+  let host = "Unknown";
+  try { host = new URL(jobUrl).hostname.replace(/^www\./, ""); } catch {}
+  return { company: host, role: "Role", location: "" };
+}
+
+function ensureTrackedJobForAction(action, jobUrl) {
+  if (!TRACKED_JOB_ACTIONS.has(action?.id) || !jobUrl) return null;
+  try {
+    const meta = resolveJobMetaForUrl(jobUrl);
+    return upsertApplication({
+      company: meta.company || "Unknown",
+      role: meta.role || "Role",
+      url: jobUrl,
+      normUrl: normUrl(jobUrl),
+      source: meta.source || (action.repo === "ops" ? "career-ops" : "ai-job-search"),
+      status: meta.status || "pending",
+      location: meta.location || "",
+    });
+  } catch (err) {
+    console.error("tracking-db startJob upsert warning:", err?.message || err);
+    return null;
+  }
+}
+
+function trackingNote({ appFolder } = {}) {
+  const notes = [];
+  try {
+    const active = getActiveBaseResume()?.active;
+    if (active?.stored_path) {
+      const txtRel = path.relative(ROOT, path.join(BASE_RESUME_DIR, "base-resume.txt")).split(path.sep).join("/");
+      notes.push(`Candidate's active base resume is stored at ${active.stored_path} (extracted plain text: ${txtRel}).`);
+    }
+  } catch {}
+  if (appFolder) {
+    notes.push(`Per-job tracking folder: ${appFolder} (store tailored resume versions for this job in ${appFolder}/resumes/).`);
+  }
+  return notes.join(" ");
+}
+
+function agentNote(action, context = {}) {
+  return [
+    action.autoSubmit ? AUTO_APPLY_NOTE : CHAT_NOTE,
+    factNote(),
+    action.lean ? LEAN_FORM_NOTE : "",
+    trackingNote(context),
+  ].filter(Boolean).join("\n\n");
+}
+
+function agentArgv(action, mode, resumeId, model, context = {}) {
+  const note = agentNote(action, context);
   if (AGENT_PROVIDER === "agy") {
     const agyMode = mode === "acceptEdits" ? "accept-edits" : mode === "plan" ? "plan" : "auto";
     const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
@@ -434,15 +689,18 @@ function startJob(action, { input, permissionMode, modelPref }) {
   const repo = REPOS[action.repo] || { name: "workspace", dir: ROOT };
   const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : "auto";
   const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
+  const trackedApp = ensureTrackedJobForAction(action, input);
+  const noteCtx = { appFolder: trackedApp?.folder_path || null };
   const rawPrompt = action.kind === "claude" ? (input ? `${action.prompt} ${input}` : action.prompt) : null;
-  const prompt = rawPrompt && AGENT_PROVIDER === "agy" ? `${rawPrompt}\n\n${agentNote(action)}` : rawPrompt;
+  const prompt = rawPrompt && AGENT_PROVIDER === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
   const model = AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
-  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model);
+  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
-    argv, cwd: repo.dir, mode, model: model || "default", effort: action.effort || null, input: input || null, status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
+    argv, cwd: repo.dir, mode, model: model || "default", effort: action.effort || null, input: input || null,
+    trackingFolder: noteCtx.appFolder, status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
     tail: [], sessionId: null, costUsd: null,
     logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }),
   };
@@ -681,8 +939,9 @@ function replyToJob(job, text) {
   emit(job, text, "you");
   const resumeModel = job.model && job.model !== "default" && !(AGENT_PROVIDER === "agy" && ["opus", "sonnet", "haiku"].includes(job.model)) ? job.model : null;
   if (!resumeModel && job.model && job.model !== "default") job.model = "default";
-  const resumedPrompt = AGENT_PROVIDER === "agy" ? `${text}\n\n${agentNote(action)}` : text;
-  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel), resumedPrompt);
+  const noteCtx = { appFolder: job.trackingFolder || null };
+  const resumedPrompt = AGENT_PROVIDER === "agy" ? `${text}\n\n${agentNote(action, noteCtx)}` : text;
+  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx), resumedPrompt);
   notify(job, "state");
 }
 
@@ -1194,11 +1453,39 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-function body(req) {
+function body(req, maxBytes = 1e5) {
   return new Promise((resolve, reject) => {
-    let s = "";
-    req.on("data", (d) => { s += d; if (s.length > 1e5) req.destroy(); });
-    req.on("end", () => { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(e); } });
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on("data", (d) => {
+      bytes += d.length;
+      if (bytes > maxBytes) {
+        const err = new Error(`Request body too large (max ${maxBytes} bytes)`);
+        err.statusCode = 413;
+        req.destroy();
+        fail(err);
+        return;
+      }
+      chunks.push(d);
+    });
+    req.on("end", () => {
+      if (settled) return;
+      settled = true;
+      try {
+        const s = chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
+        resolve(s ? JSON.parse(s) : {});
+      } catch (e) {
+        e.statusCode = 400;
+        fail(e);
+      }
+    });
+    req.on("error", fail);
   });
 }
 
@@ -1257,6 +1544,206 @@ const server = http.createServer(async (req, res) => {
       if (txt == null) return json(res, 404, { error: "no log" });
       res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
       return res.end(txt);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/base-resume") {
+      try {
+        return json(res, 200, getActiveBaseResume());
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/base-resume") {
+      let b;
+      try { b = await body(req, MAX_RESUME_BODY_BYTES); } catch (e) { return json(res, e?.statusCode || 400, { error: e?.message || "Invalid request body" }); }
+      try {
+        const rawFilename = String(b.filename || "").trim();
+        if (b.dataBase64 !== undefined && b.dataBase64 !== null && String(b.dataBase64).trim() !== "") {
+          const filename = rawFilename || "base-resume.pdf";
+          const ext = path.extname(filename).toLowerCase();
+          if (!ALLOWED_RESUME_EXTS.has(ext)) {
+            return json(res, 400, { error: "Unsupported file type. Allowed: .pdf, .docx, .md, .txt, .tex" });
+          }
+          const buffer = decodeBase64Payload(b.dataBase64);
+          saveBaseResume({ filename, buffer, text: typeof b.text === "string" ? b.text : undefined });
+        } else if (typeof b.text === "string" && b.text.trim()) {
+          const baseName = rawFilename || "base-resume.md";
+          const rawExt = path.extname(baseName).toLowerCase();
+          const ext = rawExt || ".md";
+          if (!ALLOWED_RESUME_EXTS.has(ext)) {
+            return json(res, 400, { error: "Unsupported file type. Allowed: .pdf, .docx, .md, .txt, .tex" });
+          }
+          const filename = rawExt ? baseName : `${baseName}.md`;
+          if (Buffer.byteLength(b.text, "utf8") > MAX_RESUME_UPLOAD_BYTES) {
+            return json(res, 413, { error: `Resume text exceeds ${MAX_RESUME_UPLOAD_BYTES / (1024 * 1024)} MB limit` });
+          }
+          saveBaseResume({ filename, text: b.text });
+        } else {
+          return json(res, 400, { error: "Provide a resume file (dataBase64) or pasted text" });
+        }
+
+        const state = getActiveBaseResume();
+        if (b.seedOpsCv && fs.existsSync(REPOS.ops.dir)) {
+          const opsCvPath = path.join(REPOS.ops.dir, "cv.md");
+          const extracted = state.active?.extracted_text || "";
+          if (!fs.existsSync(opsCvPath) && extracted.trim()) {
+            fs.writeFileSync(opsCvPath, extracted.trim() + "\n", "utf8");
+          }
+        }
+        return json(res, 200, { ok: true, ...state });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/base-resume/file") {
+      try {
+        const rawId = url.searchParams.get("id");
+        const targetId = rawId || getActiveBaseResume().active?.id;
+        const file = targetId ? getBaseResumeFile(targetId) : null;
+        if (!file) return json(res, 404, { error: "Base resume file not found" });
+        const disp = url.searchParams.get("download") ? "attachment" : "inline";
+        res.writeHead(200, {
+          "content-type": contentTypeForExt(file.ext),
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-disposition": `${disp}; filename="${safeHeaderFilename(file.filename, `base-resume${file.ext || ".txt"}`)}"`,
+        });
+        return fs.createReadStream(file.absPath).pipe(res);
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/tracking") {
+      try {
+        const status = url.searchParams.get("status") || "";
+        const search = url.searchParams.get("search") || "";
+        const data = listApplications({ status, search });
+        return json(res, 200, { ...data, baseResume: getActiveBaseResume().active });
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tracking/sync") {
+      await body(req).catch(() => ({}));
+      try {
+        const synced = syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
+        return json(res, 200, { ok: true, synced, ...listApplications() });
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tracking/app") {
+      const b = await body(req).catch(() => null);
+      if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
+      if (!String(b.company || "").trim() && !String(b.role || "").trim()) {
+        return json(res, 400, { error: "Company or role is required" });
+      }
+      try {
+        const rawUrl = String(b.url || "").trim();
+        const application = upsertApplication({
+          company: b.company,
+          role: b.role,
+          url: rawUrl,
+          normUrl: rawUrl ? normUrl(rawUrl) : "",
+          source: b.source || "manual",
+          status: b.status || "pending",
+          score: b.score ?? "",
+          location: b.location || "",
+          notes: b.notes || "",
+        });
+        return json(res, 200, { ok: true, application });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tracking/status") {
+      const b = await body(req).catch(() => null);
+      if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        const application = updateApplicationStatus(b.id, { status: b.status, notes: b.notes });
+        return json(res, 200, { ok: true, application });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tracking/resume") {
+      let b;
+      try { b = await body(req, MAX_RESUME_BODY_BYTES); } catch (e) { return json(res, e?.statusCode || 400, { error: e?.message || "Invalid request body" }); }
+      try {
+        const appId = Number(b.applicationId);
+        if (!Number.isInteger(appId) || appId <= 0 || !getApplication(appId)) {
+          return json(res, 404, { error: "Application not found" });
+        }
+        const notes = String(b.notes || "").trim();
+        const markSent = Boolean(b.markSent);
+        let application;
+
+        if (b.useBaseResume) {
+          const active = getActiveBaseResume().active;
+          if (!active) return json(res, 404, { error: "No active base resume uploaded yet" });
+          const baseFile = getBaseResumeFile(active.id);
+          if (!baseFile) return json(res, 404, { error: "Active base resume file not found on disk" });
+          application = attachResumeVersion(appId, {
+            filename: b.filename || baseFile.filename,
+            sourcePath: baseFile.absPath,
+            baseResumeId: active.id,
+            notes: notes || "Base resume",
+            markSent,
+          });
+        } else if (b.useBestCv) {
+          const bestCvPath = path.join(REPOS.aio.dir, "cv", "main_best.pdf");
+          if (!fs.existsSync(bestCvPath)) {
+            return json(res, 404, { error: "Best CV (ai-job-search/cv/main_best.pdf) not found" });
+          }
+          application = attachResumeVersion(appId, {
+            filename: b.filename || "main_best.pdf",
+            sourcePath: bestCvPath,
+            notes: notes || "Best CV",
+            markSent,
+          });
+        } else {
+          const filename = String(b.filename || "resume.pdf").trim() || "resume.pdf";
+          const ext = path.extname(filename).toLowerCase() || ".pdf";
+          if (!ALLOWED_RESUME_EXTS.has(ext)) {
+            return json(res, 400, { error: "Unsupported file type. Allowed: .pdf, .docx, .md, .txt, .tex" });
+          }
+          const buffer = decodeBase64Payload(b.dataBase64);
+          application = attachResumeVersion(appId, {
+            filename: path.extname(filename) ? filename : `${filename}.pdf`,
+            buffer,
+            notes,
+            markSent,
+          });
+        }
+        return json(res, 200, { ok: true, application });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/tracking/resume/file") {
+      try {
+        const file = getResumeVersionFile(url.searchParams.get("id"));
+        if (!file) return json(res, 404, { error: "Resume version not found" });
+        const contentType = file.ext === ".pdf" ? "application/pdf" : "application/octet-stream";
+        const disp = url.searchParams.get("download") ? "attachment" : "inline";
+        res.writeHead(200, {
+          "content-type": contentType,
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "content-disposition": `${disp}; filename="${safeHeaderFilename(file.filename, `resume${file.ext || ".pdf"}`)}"`,
+        });
+        return fs.createReadStream(file.absPath).pipe(res);
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
     }
 
     if (req.method === "GET" && url.pathname === "/api/best-cv") {
@@ -1371,6 +1858,9 @@ const server = http.createServer(async (req, res) => {
           url: b.url,
           clear: Boolean(b.clear),
         });
+        try {
+          setSetting("firecrawl_config", b.clear ? null : { url: b.url || "", hasApiKey: Boolean(b.apiKey) });
+        } catch {}
         return json(res, 200, { ok: true, ...(await getFirecrawlStatus()) });
       } catch (e) {
         return json(res, 400, { error: e.message });
@@ -1391,11 +1881,88 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { jobId: job.id });
     }
 
+    if (req.method === "GET" && url.pathname === "/api/tools-config") {
+      return json(res, 200, await getToolsConfig());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tools-config") {
+      const b = await body(req).catch(() => ({}));
+      const op = String(b.op || "").trim();
+      if (op === "mcp-toggle" || op === "plugin-toggle") {
+        const name = String(b.name || "").trim();
+        if (!/^[a-zA-Z0-9._-]+$/.test(name)) return json(res, 400, { error: "Invalid name" });
+        if (!onPath("agy")) return json(res, 400, { error: "agy CLI is not installed" });
+        const sub = op === "mcp-toggle" ? "mcp" : "plugin";
+        const action = b.enabled ? "enable" : "disable";
+        const r = await execCmd("agy", [sub, action, name]);
+        if (!r.ok) return json(res, 500, { error: r.stderr || r.stdout || `agy ${sub} ${action} failed` });
+        try {
+          const stateKey = op === "mcp-toggle" ? "mcp_states" : "plugin_states";
+          const cur = getSetting(stateKey, {}) || {};
+          cur[name] = Boolean(b.enabled);
+          setSetting(stateKey, cur);
+        } catch {}
+        return json(res, 200, await getToolsConfig());
+      }
+      if (op === "skill-toggle") {
+        const name = String(b.name || "").trim();
+        if (!/^[a-zA-Z0-9._-]+$/.test(name)) return json(res, 400, { error: "Invalid name" });
+        const enable = b.enable === true || b.enable === 1 || b.enable === "1" || b.enable === "true";
+        const enabledDir = path.join(ROOT, ".agents/skills");
+        const disabledDir = path.join(ROOT, ".agents/skills-disabled");
+        const enabledPath = path.join(enabledDir, name);
+        const disabledPath = path.join(disabledDir, name);
+        fs.mkdirSync(disabledDir, { recursive: true });
+        if (enable) {
+          if (fs.existsSync(disabledPath) && !fs.existsSync(enabledPath)) {
+            fs.renameSync(disabledPath, enabledPath);
+          }
+        } else {
+          if (fs.existsSync(enabledPath) && !fs.existsSync(disabledPath)) {
+            fs.renameSync(enabledPath, disabledPath);
+          }
+        }
+        const disabledSkills = listSkills().filter((s) => !s.enabled).map((s) => s.name);
+        setSetting("disabled_skills", disabledSkills);
+        return json(res, 200, { ok: true, ...(await getToolsConfig()) });
+      }
+      if (op === "save-env") {
+        const updates = {};
+        const prev = getSetting("tools_config", {}) || {};
+        const nextCfg = { ...(typeof prev === "object" && prev ? prev : {}) };
+        if (b.agentProvider === "agy" || b.agentProvider === "claude") {
+          updates.AGENT_PROVIDER = b.agentProvider;
+          nextCfg.agentProvider = b.agentProvider;
+        }
+        if (b.browserEngine === "chrome" || b.browserEngine === "lightpanda") {
+          updates.AGENT_BROWSER_ENGINE = b.browserEngine;
+          nextCfg.browserEngine = b.browserEngine;
+        }
+        if (typeof b.lightpandaTelemetry === "boolean") {
+          updates.LIGHTPANDA_DISABLE_TELEMETRY = b.lightpandaTelemetry ? "true" : "false";
+          nextCfg.lightpandaTelemetry = b.lightpandaTelemetry;
+        }
+        if (typeof b.usajobsKey === "string" && b.usajobsKey.trim()) {
+          updates.USAJOBS_API_KEY = b.usajobsKey.trim();
+          nextCfg.usajobsApiKey = b.usajobsKey.trim();
+        }
+        if (typeof b.usajobsEmail === "string" && b.usajobsEmail.trim()) {
+          updates.USAJOBS_EMAIL = b.usajobsEmail.trim();
+          nextCfg.usajobsEmail = b.usajobsEmail.trim();
+        }
+        updateRootEnv(updates);
+        setSetting("tools_config", nextCfg);
+        return json(res, 200, { ok: true, ...(await getToolsConfig()) });
+      }
+      return json(res, 400, { error: "Unknown op" });
+    }
+
     if (req.method === "POST" && url.pathname === "/api/scrape-url") {
       const b = await body(req).catch(() => ({}));
       const r = await scrapeJobsFromUrl(b.url, {
         useBrowser: b.useBrowser !== false,
         useFirecrawl: b.useFirecrawl !== false,
+        engine: b.engine || process.env.AGENT_BROWSER_ENGINE || "chrome",
       });
       return json(res, r.ok ? 200 : 422, r);
     }
@@ -1426,7 +1993,11 @@ const server = http.createServer(async (req, res) => {
         const eol = rawCur.includes("\r\n") ? "\r\n" : "\n";
         const lines = rawCur.replace(/\r\n/g, "\n").split("\n");
         if (lines.some((l) => extractUrls(l).some((u) => normUrl(u) === k))) {
-          return json(res, 200, { ok: true, duplicate: true });
+          let application = null;
+          try {
+            application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location });
+          } catch (e) { console.error("tracking-db queue-job upsert warning:", e.message); }
+          return json(res, 200, { ok: true, duplicate: true, application });
         }
         const pIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "pending");
         if (pIdx >= 0) {
@@ -1447,7 +2018,11 @@ const server = http.createServer(async (req, res) => {
           continue;
         }
         fs.renameSync(tmp, file);
-        return json(res, 200, { ok: true, duplicate: false });
+        let application = null;
+        try {
+          application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location });
+        } catch (e) { console.error("tracking-db queue-job upsert warning:", e.message); }
+        return json(res, 200, { ok: true, duplicate: false, application });
       }
       return json(res, 409, { error: "pipeline.md changed concurrently; retry" });
     }
@@ -1532,9 +2107,27 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
+try {
+  initDb();
+  const savedTools = getSetting("tools_config", null);
+  if (savedTools && typeof savedTools === "object") {
+    if (savedTools.agentProvider && !process.env.AGENT_PROVIDER) process.env.AGENT_PROVIDER = String(savedTools.agentProvider);
+    if (savedTools.browserEngine && !process.env.AGENT_BROWSER_ENGINE) process.env.AGENT_BROWSER_ENGINE = String(savedTools.browserEngine);
+    if (typeof savedTools.lightpandaTelemetry === "boolean" && process.env.LIGHTPANDA_DISABLE_TELEMETRY === undefined) {
+      process.env.LIGHTPANDA_DISABLE_TELEMETRY = savedTools.lightpandaTelemetry ? "true" : "false";
+    }
+    if (savedTools.usajobsApiKey && !process.env.USAJOBS_API_KEY) process.env.USAJOBS_API_KEY = String(savedTools.usajobsApiKey);
+    if (savedTools.usajobsEmail && !process.env.USAJOBS_EMAIL) process.env.USAJOBS_EMAIL = String(savedTools.usajobsEmail);
+  }
+  syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
+} catch (err) {
+  console.error("tracking-db startup sync warning:", err?.message || err);
+}
+
 server.listen(PORT, HOST, () => {
   console.log(`Job Search Control Center → http://localhost:${PORT}`);
   console.log(`  watching ${REPOS.aio.dir}`);
   console.log(`  watching ${REPOS.ops.dir}`);
+  console.log(`  local-data ${path.relative(ROOT, BASE_RESUME_DIR)} & ${path.relative(ROOT, APPS_DIR)}`);
   discoverConnectedModels().catch(() => {});
 });

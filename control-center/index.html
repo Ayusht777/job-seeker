@@ -369,6 +369,16 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 .fc-cmd { margin-top: 10px; border: 1px solid var(--grid); border-radius: 10px; background: var(--surface-2); overflow: hidden; }
 .fc-cmd-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 12px; border-bottom: 1px solid var(--grid); font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
 .fc-cmd pre { margin: 0; padding: 11px 12px; overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.5; white-space: pre; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.pill-btn { border: 1px solid var(--ring); background: var(--surface-2); border-radius: 99px; padding: 5px 11px; font-size: 12.5px; font-weight: 550; cursor: pointer; color: var(--ink-2); display: inline-flex; align-items: center; gap: 5px; }
+.pill-btn:hover { border-color: var(--accent); color: var(--ink); }
+.pill-btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
+.resume-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.resume-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--ring); background: var(--surface-2); font-size: 12px; color: var(--ink); text-decoration: none; }
+.resume-chip:hover { border-color: var(--accent); text-decoration: none; }
+.mono-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; color: var(--muted); word-break: break-all; margin-top: 3px; }
+.text-preview { max-height: 240px; overflow: auto; border: 1px solid var(--grid); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; white-space: pre-wrap; margin-top: 8px; }
+.track-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .mobile-nav { display: none; }
 td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
@@ -442,6 +452,19 @@ const H = { "x-cc-token": TOKEN, "content-type": "application/json" };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const fmt = (n) => (n ?? 0).toLocaleString();
+const fmtBytes = (n) => { const b = Number(n) || 0; if (b < 1024) return b + " B"; if (b < 1048576) return (b / 1024).toFixed(1) + " KB"; return (b / 1048576).toFixed(2) + " MB"; };
+function readFileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Couldn't read file"));
+    reader.onload = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 const ago = (t) => { if (!t) return "never"; const s = (Date.now() - new Date(t).getTime()) / 1000; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " days ago"; };
 const dur = (a, b) => { const s = Math.max(0, Math.round(((b || Date.now()) - a) / 1000)); return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"; };
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
@@ -526,7 +549,7 @@ const ic = (n) => `<svg class="i" viewBox="0 0 24 24">${ICONS[n] || ICONS.info}<
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "" };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcTab: "linux", fcApiKey: "", fcUrl: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "" };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -930,6 +953,22 @@ const PF_TYPES = [
 ];
 ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio" };
 let BESTCV = null;
+let BASE_RESUME = null, baseResumeLoading = false, baseResumeError = null, baseResumeSaving = false;
+ui.baseRes = { text: "", filename: "base-resume.md", seedOpsCv: true };
+async function loadBaseResume() {
+  if (baseResumeLoading) return;
+  baseResumeLoading = true; baseResumeError = null;
+  try {
+    const r = await fetch("/api/base-resume", { headers: H });
+    if (r.ok) BASE_RESUME = await r.json();
+    else baseResumeError = `Couldn't load base resume (HTTP ${r.status})`;
+  } catch (e) {
+    baseResumeError = e?.message || "Couldn't load base resume";
+  } finally {
+    baseResumeLoading = false;
+  }
+  if (page === "profile") render(true);
+}
 async function loadProfile() {
   if (profileLoading) return; profileLoading = true; profileError = null;
   try {
@@ -940,6 +979,7 @@ async function loadProfile() {
   } catch (e) {
     profileError = e?.message || "Couldn't load profile";
   } finally { profileLoading = false; }
+  loadBaseResume();
   if (page === "profile") render(true); else renderNav();
 }
 const PF_FIELDS = {
@@ -972,6 +1012,8 @@ function renderProfile() {
   const fileRows = Object.values(P.files);
   return `
   <div class="topbar"><div><h1>My profile</h1><p class="lead">One profile for both tools. Anything you add here — or tell Claude in a dashboard chat — is saved in this app and written into <b>career-ops</b> and <b>ai-job-search</b>, so both use it when scoring jobs and writing CVs. Your existing profile is never changed or removed — additions go into their own marked sections.</p></div></div>
+
+  ${baseResumeCard()}
 
   ${bestCvCard()}
 
@@ -1009,6 +1051,116 @@ function renderProfile() {
   <div class="section-title"><h2>Your profile today</h2><div class="seg">${[["aio", "ai-job-search profile"], ["ops", "career-ops CV"]].map(([k, l]) => `<button data-pfview="${k}" class="${f.view === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
   <div class="card"><p class="sub">What the tool has on file right now, as you set it up (read-only). Additions above are written alongside this, never over it.</p>
     <div class="profile-view">${md(P.current[f.view] || "_Not found._")}</div></div>`;
+}
+
+function baseResumeCard() {
+  if (!BASE_RESUME) {
+    if (baseResumeError) {
+      return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2><button class="btn sm" data-retry="baseresume">Retry</button></div><p class="small muted">${esc(baseResumeError)}</p></div>`;
+    }
+    loadBaseResume();
+    return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2><span class="small muted">Loading…</span></div></div>`;
+  }
+  const active = BASE_RESUME.active || null;
+  const prev = (BASE_RESUME.history || []).filter((x) => !active || x.id !== active.id);
+  const fileUrl = (id, dl) => `/api/base-resume/file?id=${encodeURIComponent(id)}&token=${TOKEN}${dl ? "&download=1" : ""}`;
+  const previewText = active?.extracted_text || "";
+  return `<div class="card" style="margin-bottom:16px">
+    <div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2>${active ? `<span class="tag ok">Active</span>` : `<span class="tag stopped">Not uploaded</span>`}</div>
+    <p class="sub">Stored locally inside <code>local-data/base-resume/</code> (explicitly <code>.gitignore</code>d so personal resumes are never committed). Agents and per-job applications can pull directly from this base resume.</p>
+    ${active ? `<div style="padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2);margin-bottom:12px">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+        <div style="min-width:0;flex:1">
+          <div><b>${esc(active.filename)}</b> <span class="small muted">· ${fmtBytes(active.size_bytes)} · uploaded ${ago(active.created_at)}</span></div>
+          <div class="mono-path" title="${esc(active.created_at || "")}">${esc(active.stored_path || "")}</div>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <a class="btn sm primary" href="${fileUrl(active.id, true)}" download>${ic("file")}Download</a>
+          <a class="btn sm" href="${fileUrl(active.id, false)}" target="_blank" rel="noopener">${ic("eye")}View</a>
+        </div>
+      </div>
+      ${previewText ? `<details style="margin-top:10px"><summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Extracted text preview (${fmt(previewText.length)} chars)</summary><pre class="text-preview">${esc(previewText.slice(0, 5000))}${previewText.length > 5000 ? "\n…" : ""}</pre></details>` : `<p class="small muted" style="margin:8px 0 0">No text preview extracted for this file.</p>`}
+    </div>` : ""}
+    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+      <input type="file" id="baseResFile" accept=".pdf,.docx,.md,.txt,.tex" style="font-size:13px;max-width:100%">
+      <button class="btn primary sm" id="baseResUploadBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("plus")}${baseResumeSaving ? "Uploading…" : "Upload base resume"}</button>
+      <label class="small" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="baseResSeedOps" ${ui.baseRes.seedOpsCv ? "checked" : ""}> Seed <code>career-ops/cv.md</code> if missing</label>
+    </div>
+    <details style="margin-top:12px" ${!active ? "open" : ""}>
+      <summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Or paste resume text</summary>
+      <div class="pf-grid" style="margin-top:10px">
+        <label class="field">Filename
+          <input id="baseResTextName" value="${esc(ui.baseRes.filename)}" placeholder="base-resume.md" autocomplete="off">
+        </label>
+        <label class="field full">Resume text (Markdown, LaTeX, or plain text)
+          <textarea id="baseResText" rows="5" placeholder="Paste your base resume text here…">${esc(ui.baseRes.text)}</textarea>
+        </label>
+      </div>
+      <div class="pf-actions" style="margin-top:10px">
+        <button class="btn sm primary" id="baseResTextBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("check")}${baseResumeSaving ? "Saving…" : "Save pasted resume"}</button>
+      </div>
+    </details>
+    ${prev.length ? `<details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">Previous base resume versions (${prev.length})</summary>
+      <div style="margin-top:8px;display:grid;gap:6px">
+        ${prev.map((v) => `<div class="row" style="justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--grid);border-radius:8px;flex-wrap:wrap">
+          <div style="min-width:0"><b>${esc(v.filename)}</b> <span class="small muted">· ${fmtBytes(v.size_bytes)} · ${ago(v.created_at)}</span><div class="mono-path">${esc(v.stored_path || "")}</div></div>
+          <div class="row" style="gap:6px"><a class="btn sm" href="${fileUrl(v.id, false)}" target="_blank" rel="noopener">View</a><a class="btn sm" href="${fileUrl(v.id, true)}" download>Download</a></div>
+        </div>`).join("")}
+      </div>
+    </details>` : ""}
+  </div>`;
+}
+
+async function uploadBaseResumeFile() {
+  const input = $("#baseResFile");
+  const file = input?.files?.[0];
+  if (!file) return toast("Choose a .pdf, .docx, .md, .txt, or .tex file first");
+  baseResumeSaving = true;
+  render(true);
+  try {
+    const dataBase64 = await readFileBase64(file);
+    const r = await fetch("/api/base-resume", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ filename: file.name, dataBase64, seedOpsCv: ui.baseRes.seedOpsCv }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Upload failed (HTTP ${r.status})`);
+    BASE_RESUME = { active: d.active || null, history: d.history || [] };
+    if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
+    toast(`Base resume saved: ${file.name}`);
+  } catch (e) {
+    toast(e?.message || "Couldn't upload base resume");
+  } finally {
+    baseResumeSaving = false;
+    render(true);
+  }
+}
+
+async function saveBaseResumeText() {
+  const text = ($("#baseResText")?.value ?? ui.baseRes.text ?? "").trim();
+  const filename = ($("#baseResTextName")?.value ?? ui.baseRes.filename ?? "base-resume.md").trim() || "base-resume.md";
+  if (!text) return toast("Paste your resume text first");
+  baseResumeSaving = true;
+  render(true);
+  try {
+    const r = await fetch("/api/base-resume", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ filename, text, seedOpsCv: ui.baseRes.seedOpsCv }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
+    BASE_RESUME = { active: d.active || null, history: d.history || [] };
+    if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
+    ui.baseRes.text = "";
+    toast(`Base resume saved: ${filename}`);
+  } catch (e) {
+    toast(e?.message || "Couldn't save pasted resume");
+  } finally {
+    baseResumeSaving = false;
+    render(true);
+  }
 }
 
 function bestCvCard() {
@@ -1054,6 +1206,195 @@ async function saveProfileForm() {
 }
 
 // ---------- Applications ----------
+let TRACKING = null, trackingLoading = false, trackingError = null, trackingSyncing = false;
+const TRACK_STATUSES = ["pending", "reviewed", "applied", "interview", "offer", "rejected", "skipped"];
+ui.track = { status: "all", search: "", showAdd: false, form: { company: "", role: "", url: "", status: "applied", notes: "" }, markSent: {} };
+async function loadTracking() {
+  if (trackingLoading) return;
+  trackingLoading = true; trackingError = null;
+  try {
+    const r = await fetch("/api/tracking", { headers: H });
+    if (r.ok) TRACKING = await r.json();
+    else trackingError = `Couldn't load tracking database (HTTP ${r.status})`;
+  } catch (e) {
+    trackingError = e?.message || "Couldn't load tracking database";
+  } finally {
+    trackingLoading = false;
+  }
+  if (page === "apps") render(true);
+}
+function trackStatusMatch(appStatus, filter) {
+  if (!filter || filter === "all") return true;
+  const s = String(appStatus || "").toLowerCase().trim();
+  if (s === filter) return true;
+  if (filter === "applied") return /applied|aplicad/i.test(s);
+  if (filter === "interview") return /interview|responded|entrevista|screen/i.test(s);
+  if (filter === "offer") return /offer|hired|accepted|oferta/i.test(s);
+  if (filter === "rejected") return /reject|rechazad/i.test(s);
+  if (filter === "skipped") return /skip|discard|descart/i.test(s);
+  if (filter === "reviewed") return /review|evaluat|scored|ranked/i.test(s);
+  if (filter === "pending") return /pending|new|queue/i.test(s);
+  return false;
+}
+async function syncTracking() {
+  if (trackingSyncing) return;
+  trackingSyncing = true;
+  render(true);
+  try {
+    const r = await fetch("/api/tracking/sync", { method: "POST", headers: H, body: JSON.stringify({}) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Sync failed (HTTP ${r.status})`);
+    await loadTracking();
+    toast("Synced career-ops & ai-job-search into SQLite");
+  } catch (e) {
+    toast(e?.message || "Sync failed");
+  } finally {
+    trackingSyncing = false;
+    render(true);
+  }
+}
+async function addTrackedApp() {
+  const f = ui.track.form;
+  const company = ($("#trackCompany")?.value ?? f.company ?? "").trim();
+  const role = ($("#trackRole")?.value ?? f.role ?? "").trim();
+  const url = ($("#trackUrl")?.value ?? f.url ?? "").trim();
+  const status = $("#trackStatus")?.value ?? f.status ?? "applied";
+  const notes = ($("#trackNotes")?.value ?? f.notes ?? "").trim();
+  if (!company || !role) return toast("Company and role are required");
+  try {
+    const r = await fetch("/api/tracking/app", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ company, role, url, status, notes, source: "manual" }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Couldn't log application (HTTP ${r.status})`);
+    ui.track.form = { company: "", role: "", url: "", status: "applied", notes: "" };
+    ui.track.showAdd = false;
+    await loadTracking();
+    toast(`Logged ${company} · ${role}`);
+  } catch (e) {
+    toast(e?.message || "Couldn't log application");
+  }
+}
+async function updateTrackStatus(id, status) {
+  try {
+    const r = await fetch("/api/tracking/status", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ id: Number(id), status }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Couldn't update status (HTTP ${r.status})`);
+    await loadTracking();
+    toast(`Updated status to ${status}`);
+  } catch (e) {
+    toast(e?.message || "Couldn't update status");
+  }
+}
+async function attachTrackResume(appId, opts) {
+  const idNum = Number(appId);
+  const markSent = ui.track.markSent[appId] ?? true;
+  try {
+    const r = await fetch("/api/tracking/resume", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ applicationId: idNum, ...opts, markSent }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Couldn't attach resume (HTTP ${r.status})`);
+    await loadTracking();
+    toast(markSent ? "Resume version attached & marked sent" : "Resume version attached");
+  } catch (e) {
+    toast(e?.message || "Couldn't attach resume");
+  }
+}
+function renderTrackingCard() {
+  if (!TRACKING) {
+    if (trackingError) {
+      return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>SQLite Application Tracker &amp; Resume Versions</h2><button class="btn sm" data-retry="tracking">Retry</button></div><p class="small muted">${esc(trackingError)}</p></section>`;
+    }
+    loadTracking();
+    return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>SQLite Application Tracker &amp; Resume Versions</h2><span class="small muted">Loading…</span></div></section>`;
+  }
+  const allApps = TRACKING.applications || [];
+  const q = (ui.track.search || "").trim().toLowerCase();
+  const filtered = allApps.filter((a) => {
+    if (!trackStatusMatch(a.status, ui.track.status)) return false;
+    if (!q) return true;
+    return [a.company, a.role, a.location, a.folder_path, a.notes, a.url, a.source].some((x) => String(x || "").toLowerCase().includes(q));
+  });
+  const f = ui.track.form;
+  return `<section class="card" style="margin-bottom:16px">
+    <div class="card-head">
+      <div><h2>SQLite Application Tracker &amp; Resume Versions</h2><p class="sub" style="margin:2px 0 0">Every job gets its own git-ignored folder in <code>local-data/applications/&lt;company&gt;/&lt;job&gt;/</code> with versioned CVs sent (<code>v1</code>, <code>v2</code>…).</p></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm" id="trackSyncBtn" ${trackingSyncing ? "disabled" : ""}>${ic("pulse")}${trackingSyncing ? "Syncing…" : "Sync from tools"}</button>
+        <button class="btn sm primary" id="trackToggleAdd">${ic("plus")}${ui.track.showAdd ? "Close form" : "Log application"}</button>
+      </div>
+    </div>
+    ${ui.track.showAdd ? `<div style="padding:14px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2);margin:12px 0">
+      <div class="pf-grid">
+        <label class="field">Company *<input id="trackCompany" value="${esc(f.company)}" placeholder="e.g. Acme Corp" autocomplete="off"></label>
+        <label class="field">Role *<input id="trackRole" value="${esc(f.role)}" placeholder="e.g. Senior Backend Engineer" autocomplete="off"></label>
+        <label class="field">Job URL<input id="trackUrl" type="url" value="${esc(f.url)}" placeholder="https://…" autocomplete="off"></label>
+        <label class="field">Status<select id="trackStatus">${TRACK_STATUSES.map((st) => `<option value="${st}" ${f.status === st ? "selected" : ""}>${esc(st)}</option>`).join("")}</select></label>
+        <label class="field full">Notes<input id="trackNotes" value="${esc(f.notes)}" placeholder="Referral, recruiter contact, salary range…" autocomplete="off"></label>
+      </div>
+      <div class="pf-actions" style="margin-top:10px">
+        <button class="btn sm primary" id="trackAddBtn">${ic("check")}Save application</button>
+        <button class="btn sm ghost" id="trackCancelAdd">Cancel</button>
+      </div>
+    </div>` : ""}
+    <div class="toolbar" style="margin-top:12px">
+      <div class="pill-row">
+        ${["all", ...TRACK_STATUSES].map((st) => {
+          const cnt = st === "all" ? allApps.length : allApps.filter((a) => trackStatusMatch(a.status, st)).length;
+          return `<button class="pill-btn ${ui.track.status === st ? "on" : ""}" data-trackfilter="${st}">${esc(st)} <span class="muted">(${cnt})</span></button>`;
+        }).join("")}
+      </div>
+      <div class="search" style="min-width:220px;max-width:320px">${ic("search")}<input id="trackSearch" value="${esc(ui.track.search)}" placeholder="Search company, role, folder…" autocomplete="off"></div>
+    </div>
+    ${filtered.length ? `<div class="table-wrap" style="max-height:none"><table>
+      <thead><tr><th>Company &amp; Role</th><th>Status</th><th>Resume Versions Sent</th><th>Attach Resume</th></tr></thead>
+      <tbody>
+        ${filtered.map((app) => {
+          const resumes = app.resumes || [];
+          const curStatus = String(app.status || "pending");
+          const hasStd = TRACK_STATUSES.includes(curStatus.toLowerCase());
+          const markSent = ui.track.markSent[app.id] ?? true;
+          return `<tr>
+            <td>
+              <div><b>${esc(app.company)}</b>${app.source ? ` <span class="tag stopped">${esc(app.source)}</span>` : ""}${app.score ? ` <span class="small muted">· ${esc(app.score)}</span>` : ""}</div>
+              <div>${app.url ? `<a href="${esc(app.url)}" target="_blank" rel="noopener">${esc(app.role)}</a>` : esc(app.role)}${app.location ? ` <span class="small muted">· ${esc(app.location)}</span>` : ""}</div>
+              <div class="mono-path">${esc(app.folder_path || "")}</div>
+              ${app.notes ? `<div class="small muted" style="margin-top:3px;max-width:360px">${esc(app.notes)}</div>` : ""}
+            </td>
+            <td style="white-space:nowrap">
+              <select data-trackstatus="${app.id}" aria-label="Status for ${esc(app.company)} ${esc(app.role)}" style="padding:5px 8px;border-radius:8px;border:1px solid var(--ring);background:var(--surface-2);color:var(--ink);font:inherit;font-size:12.5px">
+                ${hasStd ? "" : `<option value="${esc(curStatus)}" selected>${esc(curStatus)}</option>`}
+                ${TRACK_STATUSES.map((st) => `<option value="${st}" ${curStatus.toLowerCase() === st ? "selected" : ""}>${esc(st)}</option>`).join("")}
+              </select>
+              ${app.applied_at ? `<div class="small muted" style="margin-top:3px">Applied ${ago(app.applied_at)}</div>` : ""}
+            </td>
+            <td>
+              ${resumes.length ? `<div class="resume-list">${resumes.map((rv) => `<a class="resume-chip" href="/api/tracking/resume/file?id=${encodeURIComponent(rv.id)}&token=${TOKEN}&download=1" download title="${esc(rv.stored_path || rv.filename)}${rv.sent_at ? " · sent " + rv.sent_at : ""}">${ic("file")}<b>v${rv.version}</b> ${esc(rv.filename)}${rv.sent_at ? ` <span class="muted">· sent</span>` : ""}</a>`).join("")}</div>` : `<span class="small muted">None attached</span>`}
+            </td>
+            <td>
+              <div class="track-acts">
+                <label class="small" style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" data-marksent="${app.id}" ${markSent ? "checked" : ""}> Mark sent</label>
+                <input type="file" accept=".pdf,.docx,.md,.txt,.tex" data-cvfile="${app.id}" style="display:none">
+                <button class="btn sm" data-uploadcv="${app.id}">${ic("plus")}Upload CV version</button>
+                <button class="btn sm" data-usebase="${app.id}" ${TRACKING.baseResume ? "" : 'title="Upload a base resume in My profile first"'}>Use base resume</button>
+                <button class="btn sm" data-usebest="${app.id}">Use best CV</button>
+              </div>
+            </td>
+          </tr>`;
+        }).join("")}
+      </tbody>
+    </table></div>` : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No tracked applications match</h3>${allApps.length ? "Try clearing the filter or search box." : "Click “Sync from tools” to import existing applications, or “Log application” to add one."}</div>`}
+  </section>`;
+}
 const STATUS_TONE = (st) => /offer|hired|accepted/i.test(st) ? "ok" : /interview|responded/i.test(st) ? "running" : /applied/i.test(st) ? "ok" : /reject|discard|skip/i.test(st) ? "failed" : "stopped";
 function renderApps() {
   const all = [...STATE.repos.ops.tracker.rows, ...STATE.repos.aio.tracker.rows].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -1061,28 +1402,32 @@ function renderApps() {
   const count = (re) => all.filter((r) => re.test(r.status || "")).length;
   const rows = ui.appsShow === "applied" ? applied : all;
   return `
-  <div class="topbar"><div><h1>Applications</h1><p class="lead">Every job you've applied to, from both tools. Switch to “All reviewed” to also see jobs Claude evaluated that you haven't applied to.</p></div></div>
-  <div class="grid g4">
-    ${stat("send", "Applied", fmt(applied.length), applied.length ? `latest ${ago(applied[0].date)}` : "none yet")}
-    ${stat("chat", "Interviewing", fmt(count(/interview|responded/i)), "replies & interviews")}
-    ${stat("check", "Offers", fmt(count(/offer|hired|accepted/i)), "")}
-    ${stat("x", "Rejected", fmt(count(/reject/i)), "")}
-  </div>
-  <section class="card">
-    <div class="toolbar"><div class="seg">${[["applied", `Applied (${applied.length})`], ["all", `All reviewed (${all.length})`]].map(([k, l]) => `<button data-appsshow="${k}" class="${ui.appsShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
-    ${rows.length ? `<div class="table-wrap" style="max-height:none"><table><thead><tr><th>Date</th><th>Company</th><th>Role</th><th>Score</th><th>Status</th><th class="col-loc">From</th><th></th></tr></thead><tbody>
-      ${rows.map((r) => `<tr>
-        <td class="small muted" style="white-space:nowrap">${esc(r.date || "—")}</td>
-        <td class="company">${esc(r.company)}</td>
-        <td>${esc(r.role)}${r.notes ? `<div class="small muted" style="margin-top:3px;max-width:520px" title="${esc(r.notes)}">${esc(r.notes.length > 150 ? r.notes.slice(0, 150) + "…" : r.notes)}</div>` : ""}</td>
-        <td style="white-space:nowrap">${r.score && r.score !== "N/A" ? `<b>${esc(r.score)}</b>` : `<span class="muted">—</span>`}</td>
-        <td><span class="tag ${STATUS_TONE(r.status || "")}">${esc(r.status || "—")}</span></td>
-        <td class="col-loc small muted">${r.source === "ops" ? "career-ops" : "ai-job-search"}</td>
-        <td class="acts">${r.report ? `<button class="btn sm" data-report="${esc(r.report)}" data-title="${esc(r.company + " · " + r.role)}">${ic("file")}<span class="bl">Report</span></button>` : ""}</td>
-      </tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty"><div class="ic">${ic("send")}</div><h3>${ui.appsShow === "applied" ? "No applications yet" : "Nothing reviewed yet"}</h3>${ui.appsShow === "applied" ? "When you submit a form and tell Claude “I submitted it”, the job shows up here." : "Use “Review” on a job to get started."}</div>`}
-  </section>
-  <section>${insight(`A job counts as <b>applied</b> once its status says Applied (or later: Interview, Offer, Rejected). After you submit a form, tell Claude <b>“I submitted it”</b> in the chat and it updates the status for you.`)}</section>`;
+  <div class="topbar"><div><h1>Applications</h1><p class="lead">Track applications in SQLite with per-job resume versions, alongside the tool trackers from <b>career-ops</b> and <b>ai-job-search</b>.</p></div></div>
+  ${renderTrackingCard()}
+  <details open style="margin-top:18px">
+    <summary class="small muted" style="cursor:pointer;font-weight:600;margin-bottom:12px">Tool trackers (career-ops &amp; ai-job-search · ${fmt(all.length)} total)</summary>
+    <div class="grid g4">
+      ${stat("send", "Applied", fmt(applied.length), applied.length ? `latest ${ago(applied[0].date)}` : "none yet")}
+      ${stat("chat", "Interviewing", fmt(count(/interview|responded/i)), "replies & interviews")}
+      ${stat("check", "Offers", fmt(count(/offer|hired|accepted/i)), "")}
+      ${stat("x", "Rejected", fmt(count(/reject/i)), "")}
+    </div>
+    <section class="card">
+      <div class="toolbar"><div class="seg">${[["applied", `Applied (${applied.length})`], ["all", `All reviewed (${all.length})`]].map(([k, l]) => `<button data-appsshow="${k}" class="${ui.appsShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+      ${rows.length ? `<div class="table-wrap" style="max-height:none"><table><thead><tr><th>Date</th><th>Company</th><th>Role</th><th>Score</th><th>Status</th><th class="col-loc">From</th><th></th></tr></thead><tbody>
+        ${rows.map((r) => `<tr>
+          <td class="small muted" style="white-space:nowrap">${esc(r.date || "—")}</td>
+          <td class="company">${esc(r.company)}</td>
+          <td>${esc(r.role)}${r.notes ? `<div class="small muted" style="margin-top:3px;max-width:520px" title="${esc(r.notes)}">${esc(r.notes.length > 150 ? r.notes.slice(0, 150) + "…" : r.notes)}</div>` : ""}</td>
+          <td style="white-space:nowrap">${r.score && r.score !== "N/A" ? `<b>${esc(r.score)}</b>` : `<span class="muted">—</span>`}</td>
+          <td><span class="tag ${STATUS_TONE(r.status || "")}">${esc(r.status || "—")}</span></td>
+          <td class="col-loc small muted">${r.source === "ops" ? "career-ops" : "ai-job-search"}</td>
+          <td class="acts">${r.report ? `<button class="btn sm" data-report="${esc(r.report)}" data-title="${esc(r.company + " · " + r.role)}">${ic("file")}<span class="bl">Report</span></button>` : ""}</td>
+        </tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty"><div class="ic">${ic("send")}</div><h3>${ui.appsShow === "applied" ? "No applications yet" : "Nothing reviewed yet"}</h3>${ui.appsShow === "applied" ? "When you submit a form and tell Claude “I submitted it”, the job shows up here." : "Use “Review” on a job to get started."}</div>`}
+    </section>
+    <section>${insight(`A job counts as <b>applied</b> once its status says Applied (or later: Interview, Offer, Rejected). After you submit a form, tell Claude <b>“I submitted it”</b> in the chat and it updates the status for you.`)}</section>
+  </details>`;
 }
 
 async function openReport(name, title) {
@@ -1417,6 +1762,156 @@ async function scrapeFromUrl(url, useBrowser = true, useFirecrawl = true) {
     if (page === "providers") render(true);
   }
 }
+let TOOLS_CFG = null, toolsLoading = false, toolsError = null, toolsSaving = false, toolsToggling = null;
+async function loadToolsConfig() {
+  if (toolsLoading) return; toolsLoading = true; toolsError = null;
+  try {
+    const r = await fetch("/api/tools-config", { headers: H });
+    if (!r.ok) {
+      toolsError = `Couldn't load tools config (HTTP ${r.status})`;
+    } else {
+      TOOLS_CFG = await r.json();
+      const c = TOOLS_CFG.config || {};
+      ui.toolsProvider = c.agentProvider || "agy";
+      ui.toolsEngine = c.browserEngine || "chrome";
+      ui.toolsTelemetry = c.lightpandaTelemetry !== false;
+      ui.toolsUsajobsEmail = c.usajobsEmail || "";
+    }
+  } catch (e) {
+    toolsError = e?.message || "Couldn't load tools config";
+  } finally {
+    toolsLoading = false;
+  }
+  if (page === "providers") render(true);
+}
+async function toggleToolItem(op, name, enable) {
+  toolsToggling = `${op}:${name}`;
+  if (page === "providers") render(true);
+  try {
+    const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify({ op, name, enable }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Failed to update");
+    TOOLS_CFG = d;
+    toast(`${enable ? "Enabled" : "Disabled"} ${name}`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    toolsToggling = null;
+    if (page === "providers") render(true);
+  }
+}
+async function saveToolsEnvConfig() {
+  toolsSaving = true;
+  if (page === "providers") render(true);
+  try {
+    const payload = {
+      op: "save-env",
+      agentProvider: $("#toolsProvider")?.value || ui.toolsProvider || "agy",
+      browserEngine: $("#toolsEngine")?.value || ui.toolsEngine || "chrome",
+      lightpandaTelemetry: $("#toolsTelemetry") ? $("#toolsTelemetry").checked : ui.toolsTelemetry,
+      usajobsEmail: ($("#toolsUsajobsEmail")?.value ?? ui.toolsUsajobsEmail).trim(),
+    };
+    const key = ($("#toolsUsajobsKey")?.value ?? ui.toolsUsajobsKey).trim();
+    if (key) payload.usajobsKey = key;
+    const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify(payload) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Failed to save tools config");
+    if (TOOLS_CFG) TOOLS_CFG.config = { ...(TOOLS_CFG.config || {}), ...d };
+    ui.toolsUsajobsKey = "";
+    toast("Saved scraper & agent config to .env");
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    toolsSaving = false;
+    if (page === "providers") render(true);
+  }
+}
+function renderToolsConfigCard() {
+  if (!TOOLS_CFG) {
+    if (toolsError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><button class="btn sm" data-retry="tools">Retry</button></div><p class="small muted">${esc(toolsError)}</p></div>`;
+    loadToolsConfig();
+    return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><span class="small muted">Loading…</span></div></div>`;
+  }
+  const t = TOOLS_CFG;
+  const cfg = t.config || {};
+  const mcps = t.mcpServers || [];
+  const plugins = t.plugins || [];
+  const skills = t.skills || [];
+  return `
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head"><h2>Tools, Skills &amp; MCP Config</h2><span class="tag ${t.agyAvailable ? "ok" : "stopped"}">${t.agyAvailable ? "agy CLI ready" : "agy CLI not found"}</span></div>
+      <p class="small muted" style="margin:6px 0 0">All settings, MCP/plugin/skill states, and providers are persisted in SQLite (<code>local-data/job-search.db</code>).</p>
+      <div style="margin-top:12px">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:6px">MCP Servers</div>
+        ${mcps.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Status</th><th>Target / Command</th><th>Action</th></tr></thead><tbody>
+          ${mcps.map((m) => {
+            const on = String(m.status || "").toLowerCase() === "enabled";
+            const busy = toolsToggling === `mcp-toggle:${m.name}`;
+            return `<tr>
+              <td><b>${esc(m.name)}</b></td>
+              <td>${esc(m.type || "—")}</td>
+              <td><span class="tag ${on ? "ok" : "stopped"}">${esc(m.status || (on ? "enabled" : "disabled"))}</span></td>
+              <td><code class="small">${esc(m.target || "—")}</code></td>
+              <td><button class="btn sm" data-mcptoggle="${esc(m.name)}" data-enable="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : on ? "Disable" : "Enable"}</button></td>
+            </tr>`;
+          }).join("")}
+        </tbody></table></div>` : `<p class="small muted">No MCP servers found.</p>`}
+      </div>
+      <div style="margin-top:16px">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:6px">Plugins &amp; Workspace Skills</div>
+        ${plugins.length ? `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          ${plugins.map((p) => {
+            const busy = toolsToggling === `plugin-toggle:${p.name}`;
+            return `<div class="row" style="align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--border);border-radius:6px">
+              <span class="tag ${p.enabled ? "ok" : "stopped"}">${esc(p.name)}${p.version ? ` v${esc(p.version)}` : ""}</span>
+              <button class="btn sm" data-plugintoggle="${esc(p.name)}" data-enable="${p.enabled ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : p.enabled ? "Disable" : "Enable"}</button>
+            </div>`;
+          }).join("")}
+        </div>` : `<p class="small muted">No <code>agy</code> plugins found.</p>`}
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+          <span class="small muted">Workspace skills (<code>.agents/skills/</code>):</span>
+          ${skills.length ? skills.map((raw) => {
+            const s = typeof raw === "string" ? { name: raw, enabled: true } : raw;
+            const busy = toolsToggling === `skill-toggle:${s.name}`;
+            return `<div class="row" style="align-items:center;gap:6px;padding:4px 8px;border:1px solid var(--border);border-radius:6px">
+              <span class="tag ${s.enabled ? "ok" : "stopped"}">${esc(s.name)}</span>
+              <button class="btn sm" data-skilltoggle="${esc(s.name)}" data-enable="${s.enabled ? 0 : 1}" ${busy ? "disabled" : ""}>${busy ? "…" : s.enabled ? "Disable" : "Enable"}</button>
+            </div>`;
+          }).join("") : `<span class="small muted">None</span>`}
+        </div>
+      </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <div style="font-weight:600;font-size:13.5px;margin-bottom:8px">Scraper &amp; Agent Config</div>
+        <div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">AGENT_PROVIDER
+            <select id="toolsProvider">
+              <option value="agy" ${(ui.toolsProvider || cfg.agentProvider) === "agy" ? "selected" : ""}>agy</option>
+              <option value="claude" ${(ui.toolsProvider || cfg.agentProvider) === "claude" ? "selected" : ""}>claude</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px">AGENT_BROWSER_ENGINE
+            <select id="toolsEngine">
+              <option value="chrome" ${(ui.toolsEngine || cfg.browserEngine) === "chrome" ? "selected" : ""}>chrome</option>
+              <option value="lightpanda" ${(ui.toolsEngine || cfg.browserEngine) === "lightpanda" ? "selected" : ""}>lightpanda</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;padding-bottom:6px">
+            <input type="checkbox" id="toolsTelemetry" ${ui.toolsTelemetry ? "checked" : ""}> LIGHTPANDA_DISABLE_TELEMETRY
+          </label>
+        </div>
+        ${!cfg.lightpandaInstalled ? `<p class="small muted" style="margin:6px 0 0">Note: <code>lightpanda</code> binary not detected on PATH; <code>chrome</code> is used as fallback.</p>` : ""}
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:flex-end">
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">USAJOBS_API_KEY
+            <input id="toolsUsajobsKey" type="password" value="${esc(ui.toolsUsajobsKey)}" placeholder="${cfg.hasUsajobsKey ? "Configured (enter to replace)" : "Optional USAJOBS API key"}">
+          </label>
+          <label style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;flex:1;min-width:180px">USAJOBS_EMAIL
+            <input id="toolsUsajobsEmail" type="email" value="${esc(ui.toolsUsajobsEmail)}" placeholder="you@example.com">
+          </label>
+          <button class="btn primary" id="toolsSaveBtn" ${toolsSaving ? "disabled" : ""}>${toolsSaving ? "Saving…" : "Save config"}</button>
+        </div>
+      </div>
+    </div>`;
+}
 function renderProviders() {
   if (!PROVIDERS) {
     if (providersError) return `${renderFirecrawlCard()}<div class="card empty"><h3>Couldn't load providers</h3><p class="small muted">${esc(providersError)}</p><button class="btn sm" data-retry="providers">Retry</button></div>`;
@@ -1429,6 +1924,7 @@ function renderProviders() {
   return `
     <div class="topbar"><div><h1>Providers &amp; URL Scraper</h1><p class="lead">Scrape jobs from any URL (direct first → local browser → Firecrawl fallback) and manage third-party job providers.</p></div></div>
     ${renderFirecrawlCard()}
+    ${renderToolsConfigCard()}
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Scrape jobs from URL</h2><span class="small muted">Tries direct fetch first without Firecrawl</span></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
@@ -1506,8 +2002,8 @@ function render(force = false) {
   renderNav();
   // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
   const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
-  // Profile, usage, and providers pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
-  if (!force && (sig === lastSig || ((page === "profile" || page === "usage" || page === "providers") && renderedPage === page))) {
+  // Profile, apps, usage, and providers pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
+  if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "usage" || page === "providers") && renderedPage === page))) {
     tickDurations();
     return;
   }
@@ -1822,9 +2318,12 @@ document.addEventListener("click", (e) => {
   else if (d.slall) { ui.slAll = !ui.slAll; render(true); }
   else if (d.scrapeall) { ui.scrapeAll = !ui.scrapeAll; render(true); }
   else if (d.retry === "profile") { profileError = null; render(true); loadProfile(); }
+  else if (d.retry === "baseresume") { baseResumeError = null; render(true); loadBaseResume(); }
+  else if (d.retry === "tracking") { trackingError = null; render(true); loadTracking(); }
   else if (d.retry === "usage") { usageError = null; render(true); loadUsage(); }
   else if (d.retry === "providers") { providersError = null; render(true); loadProviders(); }
   else if (d.retry === "firecrawl") { fcError = null; render(true); loadFirecrawl(); }
+  else if (d.retry === "tools") { toolsError = null; render(true); loadToolsConfig(); }
   else if ("usagerefresh" in d) { USAGE = null; usageAt = 0; usageError = null; render(true); }
   else if (d.pftype) { ui.pf.type = d.pftype; render(true); }
   else if (d.pfview) { ui.pf.view = d.pfview; render(true); }
@@ -1846,19 +2345,48 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; render(true); }
+  if (e.target.id === "trackSearch") { ui.track.search = e.target.value; render(true); }
+  if (e.target.id === "baseResText") ui.baseRes.text = e.target.value;
+  if (e.target.id === "baseResTextName") ui.baseRes.filename = e.target.value;
+  if (e.target.id === "trackCompany") ui.track.form.company = e.target.value;
+  if (e.target.id === "trackRole") ui.track.form.role = e.target.value;
+  if (e.target.id === "trackUrl") ui.track.form.url = e.target.value;
+  if (e.target.id === "trackNotes") ui.track.form.notes = e.target.value;
   if (e.target.id === "scrapeUrl") ui.scrapeUrl = e.target.value;
   if (e.target.id === "pvName") ui.pvName = e.target.value;
   if (e.target.id === "pvUrl") ui.pvUrl = e.target.value;
+  if (e.target.id === "toolsProvider") ui.toolsProvider = e.target.value;
+  if (e.target.id === "toolsEngine") ui.toolsEngine = e.target.value;
+  if (e.target.id === "toolsTelemetry") ui.toolsTelemetry = e.target.checked;
   if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value;
   if (e.target.dataset?.fc) ui[e.target.dataset.fc] = e.target.value;
+  if (e.target.id === "toolsUsajobsKey") ui.toolsUsajobsKey = e.target.value;
+  if (e.target.id === "toolsUsajobsEmail") ui.toolsUsajobsEmail = e.target.value;
 });
 document.addEventListener("change", (e) => {
+  if (e.target.id === "baseResSeedOps") ui.baseRes.seedOpsCv = e.target.checked;
+  if (e.target.id === "trackStatus") ui.track.form.status = e.target.value;
+  if (e.target.dataset?.trackstatus) updateTrackStatus(e.target.dataset.trackstatus, e.target.value);
+  if (e.target.dataset?.marksent) ui.track.markSent[e.target.dataset.marksent] = e.target.checked;
+  if (e.target.dataset?.cvfile) {
+    const file = e.target.files?.[0];
+    const appId = e.target.dataset.cvfile;
+    if (file) {
+      readFileBase64(file)
+        .then((dataBase64) => attachTrackResume(appId, { filename: file.name, dataBase64 }))
+        .catch((err) => toast(err?.message || "Couldn't read file"))
+        .finally(() => { e.target.value = ""; });
+    }
+  }
   if (e.target.id === "scrapeBrowser") ui.scrapeBrowser = e.target.checked;
   if (e.target.id === "scrapeFirecrawl") ui.scrapeFirecrawl = e.target.checked;
   if (e.target.id === "pvCat") ui.pvCat = e.target.value;
   if (e.target.id === "scrapeUrl") ui.scrapeUrl = e.target.value;
   if (e.target.id === "pvName") ui.pvName = e.target.value;
   if (e.target.id === "pvUrl") ui.pvUrl = e.target.value;
+  if (e.target.id === "toolsProvider") ui.toolsProvider = e.target.value;
+  if (e.target.id === "toolsEngine") ui.toolsEngine = e.target.value;
+  if (e.target.id === "toolsTelemetry") ui.toolsTelemetry = e.target.checked;
   if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value;
 });
 document.addEventListener("click", (e) => {
@@ -1866,6 +2394,13 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#fcClearBtn")) saveFirecrawlConfig(true);
   if (e.target.closest("#fcTestBtn")) testFirecrawl();
   if (e.target.closest("#fcAutoSetupBtn")) startLocalFirecrawlSetup();
+  if (e.target.closest("#toolsSaveBtn")) saveToolsEnvConfig();
+  const mcpTog = e.target.closest("[data-mcptoggle]");
+  if (mcpTog) toggleToolItem("mcp-toggle", mcpTog.dataset.mcptoggle, mcpTog.dataset.enable === "1");
+  const plugTog = e.target.closest("[data-plugintoggle]");
+  if (plugTog) toggleToolItem("plugin-toggle", plugTog.dataset.plugintoggle, plugTog.dataset.enable === "1");
+  const skillTog = e.target.closest("[data-skilltoggle]");
+  if (skillTog) toggleToolItem("skill-toggle", skillTog.dataset.skilltoggle, skillTog.dataset.enable === "1");
   const fcTab = e.target.closest("[data-fctab]");
   if (fcTab) { ui.fcTab = fcTab.dataset.fctab; render(true); }
   const fcCopy = e.target.closest("[data-fccopy]");
@@ -1874,6 +2409,20 @@ document.addEventListener("click", (e) => {
     if (code) navigator.clipboard?.writeText(code).then(() => toast("Copied setup commands")).catch(() => toast("Copy failed — select text manually"));
   }
   if (e.target.closest("#pfSave")) saveProfileForm();
+  if (e.target.closest("#baseResUploadBtn")) uploadBaseResumeFile();
+  if (e.target.closest("#baseResTextBtn")) saveBaseResumeText();
+  if (e.target.closest("#trackSyncBtn")) syncTracking();
+  if (e.target.closest("#trackToggleAdd")) { ui.track.showAdd = !ui.track.showAdd; render(true); }
+  if (e.target.closest("#trackCancelAdd")) { ui.track.showAdd = false; render(true); }
+  if (e.target.closest("#trackAddBtn")) addTrackedApp();
+  const trackFilter = e.target.closest("[data-trackfilter]");
+  if (trackFilter) { ui.track.status = trackFilter.dataset.trackfilter; render(true); }
+  const upCv = e.target.closest("[data-uploadcv]");
+  if (upCv) document.querySelector(`[data-cvfile="${upCv.dataset.uploadcv}"]`)?.click();
+  const useBase = e.target.closest("[data-usebase]");
+  if (useBase) attachTrackResume(useBase.dataset.usebase, { useBaseResume: true });
+  const useBest = e.target.closest("[data-usebest]");
+  if (useBest) attachTrackResume(useBest.dataset.usebest, { useBestCv: true });
   if (e.target.closest("#scrapeBtn")) {
     const url = ($("#scrapeUrl")?.value || "").trim();
     if (!url) return toast("Enter a URL to scrape");
@@ -1984,6 +2533,7 @@ async function refresh(eager = false) {
   loadFirecrawl();
   await refresh();
   loadProfile();
+  loadTracking();
   setInterval(refresh, 3000);
 })();
 </script>

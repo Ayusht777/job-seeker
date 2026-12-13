@@ -6,7 +6,7 @@ Step-by-step setup for **Job Search Control** (for both human users and AI codin
 
 - **Ask before installing system-wide packages** (Homebrew, apt/dnf/pacman, TinyTeX, Docker, Rust, global packages). Explain what each package is for.
 - **Never invent candidate facts.** CV details, skills, salary, and location must come from the candidate's CV or direct input.
-- **Never commit personal data.** [.gitignore](.gitignore) excludes `career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, and runtime files in `control-center/`. Never force-add them.
+- **Never commit personal data.** [.gitignore](.gitignore) excludes `local-data/`, `*.db`, `career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, and runtime files in `control-center/`. Never force-add them.
 - **Human-in-the-loop by default.** Standard form fillers (`ops-fill-form`, `aio-fill-form`) stop before Submit. Only the explicit **Auto-apply** (`ops-auto-apply`) action submits a job the user has already verified.
 
 ---
@@ -102,6 +102,14 @@ Verify the server responds:
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:4600/
 # expect 200
 ```
+
+### Local Tracking & Base Resume (`local-data/`)
+
+All tracking state and uploaded resumes are stored locally under `local-data/` (excluded by [.gitignore](.gitignore) along with `*.db` so personal resumes are never committed):
+
+- **SQLite Tracking (`local-data/job-search.db`):** Powered by `bun:sqlite` in [lib/tracking-db.mjs](lib/tracking-db.mjs) (with `node:sqlite` fallback on Node.js >=22.13), tracking discovered/applied jobs, statuses, and resume versions (`career-ops/tracker.mjs` also uses `node:sqlite`).
+- **Base Resume (`local-data/base-resume/`):** Upload or paste your base resume in **My profile → Base Resume**.
+- **Per-Company / Per-Job Folders (`local-data/applications/<company>/<job>/resumes/vN_...`):** Every tracked application gets its own git-ignored local folder containing `job.json` and every versioned resume sent to that role (`v1`, `v2`, ...), visible and downloadable in **Applications**.
 
 ---
 

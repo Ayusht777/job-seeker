@@ -25,8 +25,8 @@ Environment options:
   2. **Local `agent-browser`**
   3. **Firecrawl** (`/v1/scrape` via [../lib/firecrawl.mjs](../lib/firecrawl.mjs), optional fallback)
   Click **+ Queue** on any scraped role to add it to `career-ops/data/pipeline.md`.
-- **My profile:** manage facts (`profile/facts.json`) synced across both tools and build your 2-page general CV (`cv-build.mjs`).
-- **Applications:** tracked applications and statuses across both tools.
+- **My profile:** upload/paste your **Base Resume** (`local-data/base-resume/`), manage facts (`profile/facts.json`) synced across both tools, and build your 2-page general CV (`cv-build.mjs`).
+- **Applications:** SQLite tracker (`local-data/job-search.db`), per-company/per-job folders (`local-data/applications/<company>/<job>/resumes/vN_...`) with downloadable `v1`, `v2`, ... resumes, and tool trackers.
 - **Activity:** live/historical dashboard runs (`logs/`, `runs.jsonl`) and external terminal scripts.
 - **AI usage:** local token/cost breakdown per task and session.
 
@@ -66,6 +66,16 @@ Clicking **Skip** (`✕`) hides a job in `control-center/skipped.json` and syncs
 Facts stated in dashboard chats tagged with `[[profile-fact]] {…}` are saved automatically (with an **Undo** button).
 
 **My profile → Your best CV** (`cv-build.mjs`) builds a 2-page `ai-job-search/cv/main_best.pdf` in a single AI turn, compiles with `lualatex`, checks page count/fill with `pdftotext`, and runs `tools/verify_pdf.py` (keeping the prior version as `main_best.prev.*`).
+
+---
+
+## SQLite Tracking, Base Resume & Per-Job Folders (`local-data/`)
+
+Everything under `local-data/` (plus `*.db`) is explicitly `.gitignore`d so personal resumes and application records stay local:
+
+- **SQLite Tracking (`local-data/job-search.db`):** [../lib/tracking-db.mjs](../lib/tracking-db.mjs) uses `bun:sqlite` (with `node:sqlite` fallback on Node.js >=22.13) to track discovered/applied jobs, statuses, and resume versions (`career-ops/tracker.mjs` also uses `node:sqlite`).
+- **Base Resume Storage (`local-data/base-resume/`):** Upload or paste your base resume in **My profile → Base Resume**; stored locally inside `local-data/` and never committed.
+- **Per-Company / Per-Job Folders & Resume Versions (`local-data/applications/<company>/<job>/resumes/vN_...`):** Every tracked application gets a git-ignored local folder storing `job.json` and every versioned resume sent to that job (`v1`, `v2`, ...), visible and downloadable in **Applications**.
 
 ---
 

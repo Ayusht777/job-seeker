@@ -98,9 +98,20 @@ Firecrawl is only used as Tier 3 fallback in the URL scraper and as an optional 
 | **Prepare (`aio-apply-ai`)** | Checks fit, asks clarifying questions in chat, and writes a tailored CV and cover letter PDF. | Uses AI |
 | **Fill form (human review)** | `ops-fill-form` / `aio-fill-form`: fills fields and uploads PDFs, stopping before Submit. | Uses AI |
 | **Auto-apply (opt-in)** | `ops-auto-apply`: after you verify a job, fills and submits automatically unless blocked by login/CAPTCHA/missing info. | Uses AI |
-| **My profile & Best CV** | Syncs facts across both tools ([control-center/profile-sync.mjs](control-center/profile-sync.mjs)) and builds a 2-page general CV ([control-center/cv-build.mjs](control-center/cv-build.mjs)) via `lualatex` + `pdftotext`. | Sync is free · Best CV uses 1 AI step |
+| **My profile & Best CV** | Upload/paste your **Base Resume** (`local-data/base-resume/`), sync facts across both tools ([control-center/profile-sync.mjs](control-center/profile-sync.mjs)), and build a 2-page general CV ([control-center/cv-build.mjs](control-center/cv-build.mjs)) via `lualatex` + `pdftotext`. | Base resume & sync are free · Best CV uses 1 AI step |
+| **Applications & Resume Versions** | SQLite tracker (`local-data/job-search.db`) stores jobs, statuses, and per-company/per-job folders (`local-data/applications/<company>/<job>/resumes/vN_...`) with downloadable `v1`, `v2`, ... CVs. | Free |
 
 More page-by-page details are in [control-center/README.md](control-center/README.md).
+
+---
+
+## Local Data & SQLite Tracking (`local-data/`)
+
+All personal resumes, application records, and SQLite databases live under `local-data/` (explicitly excluded by [.gitignore](.gitignore) alongside `*.db` files so personal data is never committed):
+
+- **SQLite Tracking (`local-data/job-search.db`):** [lib/tracking-db.mjs](lib/tracking-db.mjs) runs on `bun:sqlite` with automatic `node:sqlite` fallback on Node.js >=22.13, tracking discovered/applied jobs, statuses, and resume versions (`career-ops/tracker.mjs` also uses `node:sqlite`).
+- **Base Resume Storage (`local-data/base-resume/`):** Upload or paste your base resume in **My profile → Base Resume**. Stored locally inside `local-data/` and never committed.
+- **Per-Company / Per-Job Folders & Resume Versions (`local-data/applications/<company>/<job>/resumes/vN_...`):** Every tracked application gets its own git-ignored local folder storing `job.json` and every versioned resume sent to that job (`v1`, `v2`, ...), visible and downloadable in **Applications**.
 
 ---
 
@@ -148,7 +159,7 @@ More page-by-page details are in [control-center/README.md](control-center/READM
 ## Privacy & Safety
 
 - Server binds to `127.0.0.1` only, checks `Host` headers against DNS rebinding, and uses a per-install token in `control-center/.token` (`0600`).
-- Personal data (`career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, `control-center/profile/`, `logs/`, `runs.jsonl`, `skipped.json`, `providers.json`, `backups/`, `cvbuild/`, `.token`) is excluded by [.gitignore](.gitignore).
+- Personal data (`local-data/`, `*.db`, `career-ops/`, `ai-job-search/`, `.env`, `local-firecrawl/`, `control-center/profile/`, `logs/`, `runs.jsonl`, `skipped.json`, `providers.json`, `backups/`, `cvbuild/`, `.token`) is excluded by [.gitignore](.gitignore).
 
 ## License
 
