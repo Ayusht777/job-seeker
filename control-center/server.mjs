@@ -409,9 +409,76 @@ function saveHistory(job) {
 }
 
 // Turn claude/agy stream-json events into readable lines.
+function failAgentTurn(job, errText) {
+  job.agentFailed = true;
+  clearTimeout(job.idleTimer);
+  emit(job, errText, "err");
+  if (job.status !== "stopping") {
+    job.status = "failed";
+    notify(job, "state");
+  }
+  const proc = job.proc;
+  if (proc) {
+    proc.stdin?.end();
+    setTimeout(() => { if (job.proc === proc) stopPid(proc.pid); }, 5000).unref();
+  }
+}
+
+function handoffAgentTurn(job) {
+  if (job.status === "stopping") return;
+  job.status = "waiting";
+  job.turnEndedAt = Date.now();
+  emit(job, "turn", "turn");
+  notify(job, "state");
+  clearTimeout(job.idleTimer);
+  job.idleTimer = setTimeout(() => finishJob(job, "closed after an hour without a reply"), IDLE_CLOSE_MS);
+  job.idleTimer.unref();
+}
+
 function renderAgentEvent(job, obj) {
-  const sid = obj.conversation_id || obj.session_id || obj.sessionID;
+  const sid = obj.conversation_id || obj.session_id || obj.sessionID || obj.result?.conversation_id || obj.step_update?.conversation_id;
   if (sid) job.sessionId = sid;
+  if (obj.event === "init") return;
+  if (obj.event === "step_update" && obj.step_update) {
+    const su = obj.step_update;
+    if (su.step_type === "agent_response") {
+      job._agySteps = job._agySteps || {};
+      const key = su.step_index ?? 0;
+      if (su.text_delta) job._agySteps[key] = (job._agySteps[key] || "") + su.text_delta;
+      if (su.state === "DONE") {
+        const raw = job._agySteps[key] || "";
+        delete job._agySteps[key];
+        const text = captureFacts(job, raw);
+        if (text.trim()) { emit(job, text, "ai"); job.lastAi = text; job._agyEmittedTurn = true; }
+      }
+      return;
+    }
+    if (su.step_type && su.step_type !== "user_input") {
+      job._agySeenTools = job._agySeenTools || new Set();
+      const key = su.step_index ?? su.step_type;
+      if (!job._agySeenTools.has(key)) {
+        job._agySeenTools.add(key);
+        const label = su.tool_name || su.name || su.step_type;
+        const arg = su.command || su.url || su.file_path || "";
+        emit(job, `${label}${arg ? " · " + String(arg).split("\n")[0].slice(0, 160) : ""}`, "tool");
+      }
+    }
+    return;
+  }
+  if (obj.event === "result" && obj.result) {
+    const res = obj.result;
+    if ((res.status && res.status !== "SUCCESS") || res.error) {
+      failAgentTurn(job, res.error || res.response || `Agent finished with status ${res.status || "error"}`);
+      return;
+    }
+    if (!job._agyEmittedTurn && res.response?.trim()) {
+      const text = captureFacts(job, res.response);
+      if (text.trim()) { emit(job, text, "ai"); job.lastAi = text; }
+    }
+    job._agyEmittedTurn = false;
+    handoffAgentTurn(job);
+    return;
+  }
   if (obj.type === "system" && obj.subtype === "init") return;
   if (obj.type === "assistant") {
     for (const c of obj.message?.content || []) {
@@ -437,30 +504,11 @@ function renderAgentEvent(job, obj) {
     job.costUsd = (job.costBase || 0) + (obj.total_cost_usd || 0);
     if (obj.permission_denials?.length) emit(job, `${obj.permission_denials.length} action(s) were blocked by the permission setting: ${[...new Set(obj.permission_denials.map((d) => d.tool_name))].join(", ")}`, "err");
     if ((obj.status && obj.status !== "SUCCESS") || obj.is_error) {
-      job.agentFailed = true;
-      clearTimeout(job.idleTimer);
-      emit(job, obj.error || obj.result || `Agent finished with status ${obj.status || "error"}`, "err");
-      if (job.status !== "stopping") {
-        job.status = "failed";
-        notify(job, "state");
-      }
-      const proc = job.proc;
-      if (proc) {
-        proc.stdin?.end();
-        setTimeout(() => { if (job.proc === proc) stopPid(proc.pid); }, 5000).unref();
-      }
+      failAgentTurn(job, obj.error || obj.result || `Agent finished with status ${obj.status || "error"}`);
       return;
     }
     // The conversation stays open: hand the turn to the candidate.
-    if (job.status !== "stopping") {
-      job.status = "waiting";
-      job.turnEndedAt = Date.now();
-      emit(job, "turn", "turn");
-      notify(job, "state");
-      clearTimeout(job.idleTimer);
-      job.idleTimer = setTimeout(() => finishJob(job, "closed after an hour without a reply"), IDLE_CLOSE_MS);
-      job.idleTimer.unref();
-    }
+    handoffAgentTurn(job);
   }
 }
 
@@ -640,8 +688,14 @@ function agentArgv(action, mode, resumeId, model, context = {}, effortOverride =
   return argv;
 }
 
+function streamUserPayload(text) {
+  return getAgentProvider() === "agy"
+    ? { event: "user", message: { role: "user", content: text } }
+    : { type: "user", message: { role: "user", content: text } };
+}
+
 function sendMessage(job, text) {
-  job.proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n");
+  job.proc.stdin.write(JSON.stringify(streamUserPayload(text)) + "\n");
 }
 
 // Spawns (or re-spawns) the process behind a job and wires its output into the job's feed.
@@ -775,7 +829,7 @@ function runCvBuild(job, model) {
   job.proc = proc; job.pid = proc.pid; job.status = "running";
   const send = (t) => {
     if (job.status === "stopping" || proc.stdin.destroyed || !proc.stdin.writable) return;
-    proc.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: t } }) + "\n");
+    proc.stdin.write(JSON.stringify(streamUserPayload(t)) + "\n");
   };
   let replies = 0, fixes = 0, text = "";
   emit(job, `Agent (${getAgentProvider()}) is writing your CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
@@ -819,8 +873,17 @@ function runCvBuild(job, model) {
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i); buf = buf.slice(i + 1);
       let o; try { o = JSON.parse(line); } catch { continue; }
-      const sid = o.conversation_id || o.session_id;
+      const sid = o.conversation_id || o.session_id || o.result?.conversation_id || o.step_update?.conversation_id;
       if (sid) job.sessionId = sid;
+      if (o.event === "step_update" && o.step_update?.step_type === "agent_response" && o.step_update.text_delta) text += o.step_update.text_delta;
+      if (o.event === "result" && o.result) {
+        if (!text && o.result.response) text = o.result.response;
+        if ((o.result.status && o.result.status !== "SUCCESS") || o.result.error) {
+          finish(false, o.result.error || o.result.response || `Agent finished with status ${o.result.status || "error"}`);
+          continue;
+        }
+        onReply().catch((e) => finish(false, `Build error: ${e.message}`));
+      }
       if (o.type === "assistant") for (const c of o.message?.content || []) if (c.type === "text") text += c.text;
       if (o.type === "result") {
         job.costUsd = o.total_cost_usd ?? job.costUsd;
