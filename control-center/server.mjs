@@ -623,7 +623,7 @@ function agentArgv(action, mode, resumeId, model, context = {}, effortOverride =
   const effort = validEffort(effortOverride || action.effort || null, caps);
   if (getAgentProvider() === "agy") {
     const agyMode = permMode === "acceptEdits" ? "accept-edits" : permMode === "plan" ? "plan" : "auto";
-    const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
+    const argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode, "-p="];
     if (action.addDir) argv.push("--add-dir", action.addDir);
     if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
     if (effort) argv.push("--effort", effort);
@@ -756,7 +756,7 @@ function runCvBuild(job, model) {
   if (!inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
   const effort = validEffort(job.effort);
   const argv = getAgentProvider() === "agy"
-    ? ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands"]
+    ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands", "-p="]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", CV_SYSTEM];
   if (effort) argv.push("--effort", effort);
