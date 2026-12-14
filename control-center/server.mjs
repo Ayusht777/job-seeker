@@ -12,7 +12,19 @@ import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
-import { ENV_PATH, getFirecrawlStatus, loadEnvFile, saveFirecrawlEnv, testFirecrawlConnection, writeEnvFile } from "../lib/firecrawl.mjs";
+import {
+  ENV_PATH,
+  ensureFirecrawlLocalRunning,
+  findFirecrawlLocalBin,
+  getFirecrawlConfig,
+  getFirecrawlStatus,
+  isLoopbackHost,
+  loadEnvFile,
+  saveFirecrawlEnv,
+  stopFirecrawlLocal,
+  testFirecrawlConnection,
+  writeEnvFile,
+} from "../lib/firecrawl.mjs";
 import { atomicWrite, cleanText, execCmd, onPath, readOptional } from "../lib/utils.mjs";
 import {
   BASE_RESUME_DIR,
@@ -2574,10 +2586,34 @@ const server = http.createServer(async (req, res) => {
             });
           }
         } catch {}
-        return json(res, 200, { ok: true, ...status });
+        let localStartResult = null;
+        if (!clearing && (status.mode === "local" || status.mode === "auto") && status.firecrawlLocalInstalled && isLoopbackHost(status.localUrl)) {
+          // Saving Local v2 / Auto brings up `firecrawl-local serve` automatically.
+          localStartResult = await ensureFirecrawlLocalRunning({ localUrl: status.localUrl });
+        } else if (clearing || status.mode === "cloud") {
+          await stopFirecrawlLocal();
+        }
+        const nextStatus = await getFirecrawlStatus();
+        return json(res, 200, { ok: true, ...nextStatus, localStartResult });
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/firecrawl-local") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body || {};
+      const op = String(b.op || "").trim().toLowerCase();
+      if (op === "start") {
+        const r = await ensureFirecrawlLocalRunning({ localUrl: b.localUrl === undefined ? undefined : String(b.localUrl) });
+        return json(res, r.ok ? 200 : 400, { ok: r.ok, ...(await getFirecrawlStatus()), localStartResult: r });
+      }
+      if (op === "stop") {
+        await stopFirecrawlLocal();
+        return json(res, 200, { ok: true, ...(await getFirecrawlStatus()) });
+      }
+      return json(res, 400, { error: "Unknown op — use 'start' or 'stop'" });
     }
 
     if (req.method === "POST" && url.pathname === "/api/firecrawl-test") {
@@ -2873,6 +2909,8 @@ function shutdown() {
     }
     closeJobLog(j);
   }
+  // firecrawl-local is killed synchronously (SIGTERM) before we exit.
+  stopFirecrawlLocal();
   process.exit(0);
 }
 process.on("SIGINT", shutdown);
@@ -2912,4 +2950,10 @@ server.listen(PORT, HOST, () => {
   console.log(`  watching ${REPOS.ops.dir}`);
   console.log(`  local-data ${path.relative(ROOT, BASE_RESUME_DIR)} & ${path.relative(ROOT, APPS_DIR)}`);
   discoverConnectedModels().catch(() => {});
+  try {
+    const fcfg = getFirecrawlConfig();
+    if ((fcfg.mode === "local" || fcfg.mode === "auto") && findFirecrawlLocalBin()) {
+      ensureFirecrawlLocalRunning({ localUrl: fcfg.localUrl }).catch(() => {});
+    }
+  } catch {}
 });

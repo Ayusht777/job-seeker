@@ -1829,7 +1829,7 @@ function renderUsage() {
 const STATUS_TXT = { opened: "Opened in Terminal", waiting: "Waiting for you", finishing: "Finishing", ok: "Done", failed: "Failed", running: "Running", stopping: "Stopping", stopped: "Stopped" };
 // ---------- Providers & URL Scraper ----------
 let PROVIDERS = null, providersLoading = false, providersError = null, SCRAPE_RES = null, SCRAPING = false;
-let FIRECRAWL = null, fcLoading = false, fcError = null, FC_SAVING = false, FC_TESTING = false, FC_TEST_RES = null;
+let FIRECRAWL = null, fcLoading = false, fcError = null, FC_SAVING = false, FC_TESTING = false, FC_TEST_RES = null, FC_LOCAL_BUSY = "";
 const FC_LOCAL_GUIDE = {
   prerequisites: `# Rust toolchain (provides cargo) + a C compiler/linker.
 # Debian / Ubuntu
@@ -1913,7 +1913,27 @@ async function saveFirecrawlConfig(clear = false) {
     ui.fcUrl = d.url || "https://api.firecrawl.dev";
     ui.fcCloud = d.firecrawlCloud || "auto";
     if (clear) { FC_TEST_RES = null; ui.fcMode = "none"; }
-    toast(clear ? "Cleared Firecrawl configuration" : `Saved Firecrawl config (${d.mode})`);
+    const started = d.localStartResult;
+    if (started) {
+      FC_TEST_RES = started.ok
+        ? {
+            ok: true,
+            status: started.status || 200,
+            source: "local",
+            message: started.started
+              ? `Auto-started firecrawl-local on ${started.url} (pid ${started.pid})`
+              : `firecrawl-local already running on ${started.url}`,
+          }
+        : { ok: false, status: 0, message: started.error || "Couldn't start firecrawl-local" };
+    }
+    const startNote = started
+      ? started.ok
+        ? started.started
+          ? " · started local server"
+          : " · local server already running"
+        : ` · local server not started: ${started.error}`
+      : "";
+    toast(clear ? "Cleared Firecrawl configuration" : `Saved Firecrawl config (${d.mode})${startNote}`);
   } catch (err) {
     toast(err.message);
   } finally {
@@ -1942,6 +1962,42 @@ async function testFirecrawl() {
     if (page === "settings") render(true);
   }
 }
+async function firecrawlLocalOp(op) {
+  if (FC_LOCAL_BUSY) return;
+  FC_LOCAL_BUSY = op;
+  if (page === "settings") render(true);
+  try {
+    const localUrl = ($("#fcLocalUrl")?.value ?? ui.fcLocalUrl ?? "").trim();
+    const r = await fetch("/api/firecrawl-local", {
+      method: "POST",
+      headers: H,
+      body: JSON.stringify({ op, ...(localUrl ? { localUrl } : {}) }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d.firecrawlLocalInstalled !== undefined) FIRECRAWL = d;
+    if (op === "start") {
+      const res = d.localStartResult || {};
+      FC_TEST_RES = res.ok
+        ? {
+            ok: true,
+            status: res.status || 200,
+            source: "local",
+            message: res.started ? `Started firecrawl-local on ${res.url} (pid ${res.pid})` : `firecrawl-local already running on ${res.url}`,
+          }
+        : { ok: false, status: 0, message: res.error || d.error || "Couldn't start firecrawl-local" };
+      toast(res.ok ? (res.started ? "Started local Firecrawl" : "Local Firecrawl already running") : (res.error || "Couldn't start firecrawl-local"));
+    } else {
+      if (!r.ok) throw new Error(d.error || "Couldn't stop firecrawl-local");
+      FC_TEST_RES = null;
+      toast("Stopped local Firecrawl");
+    }
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    FC_LOCAL_BUSY = "";
+    if (page === "settings") render(true);
+  }
+}
 function renderFirecrawlCard() {
   if (!FIRECRAWL) {
     if (fcError) return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Firecrawl Setup</h2><button class="btn sm" data-retry="firecrawl">Retry</button></div><p class="small muted">${esc(fcError)}</p></div>`;
@@ -1950,7 +2006,8 @@ function renderFirecrawlCard() {
   }
   const fc = FIRECRAWL;
   const mode = ui.fcMode || fc.mode || "none";
-  const localRunning = fc.firecrawlLocalInstalled;
+  const localInstalled = Boolean(fc.firecrawlLocalInstalled);
+  const localRunning = Boolean(fc.firecrawlLocalRunning);
   const statusTag = mode === "none"
     ? `<span class="tag stopped">Not configured</span>`
     : mode === "cloud"
@@ -1971,12 +2028,12 @@ function renderFirecrawlCard() {
             <button class="btn sm" data-fccopy="${i}">Copy</button>
           </div>
           <pre class="codeblock" style="white-space:pre-wrap;margin:6px 0 0">${esc(code)}</pre>`).join("")}
-        <p class="small muted" style="margin:8px 0 0">Then set <b>Mode = Local v2</b> (or Auto) and <b>FIRECRAWL_LOCAL_URL = http://localhost:3002</b>, and click <b>Test connection</b>.</p>
+        <p class="small muted" style="margin:8px 0 0">Then set <b>Mode = Local v2</b> (or Auto) with <b>FIRECRAWL_LOCAL_URL = http://localhost:3002</b> and click <b>Save config</b> — the dashboard starts <code>firecrawl-local serve</code> for you (or use <b>Start local server</b>), then <b>Test connection</b>.</p>
       </div>` : "";
   return `
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Firecrawl Setup</h2>${statusTag}</div>
-      <p class="sub">Optional JS-heavy fallback. <b>Local v2</b> uses a self-hosted <code>firecrawl-local</code> at <code>/v2/scrape</code>; <b>Cloud</b> uses <code>api.firecrawl.dev</code>; <b>Auto</b> tries Local first and falls back to Cloud when a key is set. Direct fetch and <code>agent-browser</code> work without Firecrawl.</p>
+      <p class="sub">Optional JS-heavy fallback. <b>Local v2</b> uses a self-hosted <code>firecrawl-local</code> at <code>/v2/scrape</code> (saving Local v2 or Auto starts it automatically when it is installed); <b>Cloud</b> uses <code>api.firecrawl.dev</code>; <b>Auto</b> tries Local first and falls back to Cloud when a key is set. Direct fetch and <code>agent-browser</code> work without Firecrawl.</p>
       <div class="pf-grid">
         <label class="field">Mode
           <select id="fcMode" data-fc="fcMode">
@@ -2006,7 +2063,14 @@ function renderFirecrawlCard() {
         <button class="btn" id="fcGuideBtn">${ic("globe")}${ui.fcGuideOpen ? "Hide" : "Install"} firecrawl-local (No Docker)</button>
         ${fc.configured ? `<button class="btn danger" id="fcClearBtn" ${FC_SAVING ? "disabled" : ""}>${ic("trash")}Clear</button>` : ""}
       </div>
-      <p class="small muted" style="margin:8px 0 0">CLI detected: <b>firecrawl-local ${localRunning ? "installed" : "not installed"}</b>${localRunning ? "" : " — install it from the guide below, or use Cloud/Auto with an API key."}</p>
+      <p class="small muted" style="margin:8px 0 0">Saving <b>Local v2</b> or <b>Auto</b> starts <code>firecrawl-local serve</code> automatically when it is installed and the URL is loopback-backed; restarting the control center starts it again.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0 0">
+        <span class="tag ${localInstalled ? "ok" : "stopped"}">firecrawl-local: ${localInstalled ? "installed" : "not installed"}</span>
+        <span class="tag ${localRunning ? "ok" : "stopped"}">Local server: ${localRunning ? "running" : "stopped"}${fc.firecrawlLocalManaged ? " · managed by this dashboard" : ""}</span>
+        ${localInstalled && localRunning ? `<button class="btn sm" id="fcLocalStopBtn" ${FC_LOCAL_BUSY ? "disabled" : ""}>${FC_LOCAL_BUSY === "stop" ? "Stopping…" : "Stop local server"}</button>` : ""}
+        ${localInstalled && !localRunning ? `<button class="btn sm" id="fcLocalStartBtn" ${FC_LOCAL_BUSY ? "disabled" : ""}>${FC_LOCAL_BUSY === "start" ? "Starting…" : "Start local server"}</button>` : ""}
+      </div>
+      <p class="small muted" style="margin:6px 0 0">CLI: <b>firecrawl-local ${localInstalled ? "installed" : "not installed"}</b>${localInstalled ? "" : " — install it from the guide below, or use Cloud/Auto with an API key."}</p>
       ${FC_TEST_RES ? `<div class="insight" style="margin-top:12px">${ic(FC_TEST_RES.ok ? "check" : "x")}<span><b style="color:${FC_TEST_RES.ok ? "var(--good-ink)" : "var(--crit)"}">${FC_TEST_RES.ok ? "Connected" : "Connection failed"}</b>${FC_TEST_RES.status ? ` (HTTP ${FC_TEST_RES.status})` : ""}${FC_TEST_RES.source ? ` · ${esc(FC_TEST_RES.source)}` : ""}: ${esc(FC_TEST_RES.message)}</span></div>` : ""}
       ${guide}
     </div>`;
@@ -2767,6 +2831,8 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#fcClearBtn")) saveFirecrawlConfig(true);
   if (e.target.closest("#fcTestBtn")) testFirecrawl();
   if (e.target.closest("#fcGuideBtn")) { ui.fcGuideOpen = !ui.fcGuideOpen; render(true); }
+  if (e.target.closest("#fcLocalStartBtn")) firecrawlLocalOp("start");
+  if (e.target.closest("#fcLocalStopBtn")) firecrawlLocalOp("stop");
   if (e.target.closest("#toolsSaveBtn") || e.target.closest("[data-toolssave]")) saveToolsEnvConfig();
   const stab = e.target.closest("[data-settingstab]");
   if (stab) { ui.settingsTab = stab.dataset.settingstab; render(true); }
