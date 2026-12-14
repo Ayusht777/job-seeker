@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
-import { gatherInputs, SYSTEM as CV_SYSTEM, firstMessage as cvFirstMessage, extractLatex, compileAndCheck } from "./cv-build.mjs";
+import { gatherInputs, systemPrompt as cvSystemPrompt, firstMessage as cvFirstMessage, extractLatex, extractHtml, compileAndCheck } from "./cv-build.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
 import {
   ENV_PATH,
@@ -805,14 +805,16 @@ const CV_DIR = path.join(HERE, "cvbuild"); // neutral folder: no project CLAUDE.
 function runCvBuild(job, model) {
   fs.mkdirSync(CV_DIR, { recursive: true });
   const aio = REPOS.aio.dir;
-  emit(job, "Gathering your profile, the CV template and ai-job-search's CV rules…", "sys");
+  emit(job, "Gathering your profile, uploaded base resume, and CV rules…", "sys");
   const inp = gatherInputs(aio);
-  if (!inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
+  if (inp.mode === "latex" && !inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
+  if (!inp.hasCandidateData) { emit(job, "No candidate resume or profile data found. Upload your Base Resume in My profile → Base Resume (or populate career-ops/cv.md) first.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
+  const sysPrompt = cvSystemPrompt(inp.mode);
   const effort = validEffort(job.effort);
   const argv = getAgentProvider() === "agy"
     ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands", "-p="]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", CV_SYSTEM];
+      "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", sysPrompt];
   if (effort) argv.push("--effort", effort);
   if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
   if (!onPath(argv[0])) {
@@ -832,8 +834,8 @@ function runCvBuild(job, model) {
     proc.stdin.write(JSON.stringify(streamUserPayload(t)) + "\n");
   };
   let replies = 0, fixes = 0, text = "";
-  emit(job, `Agent (${getAgentProvider()}) is writing your CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
-  send(getAgentProvider() === "agy" ? `${CV_SYSTEM}\n\n${cvFirstMessage(inp)}` : cvFirstMessage(inp));
+  emit(job, `Agent (${getAgentProvider()}) is writing your ${inp.mode === "html" ? "HTML/PDF" : "LaTeX"} CV${inp.current ? " (updating the current one)" : ""} — one step…`, "sys");
+  send(getAgentProvider() === "agy" ? `${sysPrompt}\n\n${cvFirstMessage(inp)}` : cvFirstMessage(inp));
   const finish = (ok, msg) => {
     job.buildOk = ok;
     if (msg) emit(job, msg, ok ? "sys" : "err");
@@ -848,23 +850,25 @@ function runCvBuild(job, model) {
     if (job.status === "stopping" || job.status === "stopped") return;
     replies++;
     const reply = text; text = "";
-    const tex = extractLatex(reply);
+    const src = inp.mode === "html" ? extractHtml(reply) : extractLatex(reply);
     const note = reply.replace(/```[\s\S]*?```/g, "").trim();
     if (note) emit(job, note, "ai");
-    if (!tex) {
-      if (replies < 3) { emit(job, "The reply had no complete LaTeX file — asking once more…", "sys"); return send("Reply with the complete .tex file in one ```latex code block."); }
-      return finish(false, "Claude didn't return a complete CV file. Your previous CV (if any) is unchanged.");
+    if (!src) {
+      const wantBlock = inp.mode === "html" ? "complete HTML document in one ```html code block" : "complete .tex file in one ```latex code block";
+      if (replies < 3) { emit(job, `The reply had no complete ${inp.mode === "html" ? "HTML" : "LaTeX"} file — asking once more…`, "sys"); return send(`Reply with the ${wantBlock}.`); }
+      return finish(false, "The agent didn't return a complete CV file. Your previous CV (if any) is unchanged.");
     }
     if (job.status === "stopping" || job.status === "stopped") return;
-    emit(job, `Compiling the PDF and checking it (free)…`, "sys");
-    const r = await compileAndCheck(aio, tex, inp);
+    emit(job, inp.mode === "html" ? "Rendering PDF with Chromium and checking it (free)…" : "Compiling the PDF and checking it (free)…", "sys");
+    const r = await compileAndCheck(aio, src, inp);
     if (job.status === "stopping" || job.status === "stopped") return;
     if (r.ok) {
       emit(job, `✓ Compiled: ${r.pages} pages (page 2 ${r.fill}% as full as page 1) · ✓ ATS check passed (text readable${inp.email ? ", email and phone found" : ""}, plain-hyphen dates)`, "sys");
       return finish(true, "Your CV is ready — download it from My profile → Your best CV.");
     }
-    if (r.stage === "pdftotext") return finish(false, r.problem);
-    if (fixes < 2) { fixes++; emit(job, `Check failed (${r.stage}) — asking Claude for a fix (${fixes}/2)…`, "sys"); return send(`${r.problem}\n\nReply with the complete corrected .tex file in one \`\`\`latex code block.`); }
+    if (r.stage === "pdftotext" || r.stage === "toolchain") return finish(false, r.problem);
+    const fixBlock = inp.mode === "html" ? "corrected HTML document in one ```html code block" : "corrected .tex file in one ```latex code block";
+    if (fixes < 2) { fixes++; emit(job, `Check failed (${r.stage}) — asking for a fix (${fixes}/2)…`, "sys"); return send(`${r.problem}\n\nReply with the complete ${fixBlock}.`); }
     finish(false, `Couldn't get a CV that passes the checks (${r.stage}). Your previous CV is unchanged. Last problem: ${r.problem.slice(0, 300)}`);
   }
   let buf = "";
