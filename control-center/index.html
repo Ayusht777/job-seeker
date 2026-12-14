@@ -33,6 +33,7 @@
   <footer>
     <span id="dStatus"></span>
     <span style="flex:1"></span>
+    <button type="button" class="btn sm ai" id="dFixAi" style="display:none" title="Let AI fix the setup issues shown above"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>Auto-fix with AI</button>
     <button type="button" class="btn sm" id="dFinish" style="display:none" title="End this conversation (closes any browser the agent opened)"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Finish</button>
     <button class="btn sm danger" id="dStop">Stop</button>
   </footer>
@@ -442,7 +443,7 @@ const appliedCount = (t) => Object.entries(t.byStatus).filter(([k]) => APPLIED_R
 // ---------- Overview ----------
 function nextStep() {
   const o = STATE.repos.ops, a = STATE.repos.aio;
-  if (!o.setup.cv || !o.setup.profile) return { t: "Finish setting up career-ops", d: "Add your CV (cv.md) and profile so jobs can be matched to you. Open a Claude terminal in career-ops and say \"set me up\".", acts: ["ops-doctor"] };
+  if (!o.setup.cv || !o.setup.profile) return { t: "Finish setting up career-ops", d: "Add your CV (cv.md) and profile so jobs can be matched to you. Run Check my setup or let AI auto-fix missing files from your saved profile.", acts: ["ops-doctor", "ops-fix-setup-ai"] };
   if (running().some((j) => j.actionId === "ops-pipeline-ai")) return { t: "AI is reviewing your jobs", d: "Sit tight — a report appears for each job as it's scored. You can watch progress live.", acts: [] };
   if (o.pipeline.pending > 0 && o.reports.count === 0) return { t: `Review the ${fmt(o.pipeline.pending)} jobs waiting for you`, d: `Your search found ${fmt(o.pipeline.pending)} roles that match your job titles. Let AI score them all against your CV, or pick a few yourself.`, acts: ["ops-pipeline-ai"], also: "ops" };
   if (a.scrape.seen === 0) return { t: "Try ai-job-search's AI search too", d: `It uses ${agentName()} to search job sites that career-ops doesn't cover, then ranks them for you.`, acts: ["aio-scrape-ai"] };
@@ -1576,7 +1577,7 @@ async function openReport(name, title) {
   $("#dMeta").textContent = name;
   $("#dProg").style.visibility = "hidden";
   ["#composer", "#dWait"].forEach((x) => $(x).classList.remove("show"));
-  $("#dStatus").innerHTML = ""; $("#dStop").style.display = "none"; $("#dFinish").style.display = "none";
+  $("#dStatus").innerHTML = ""; $("#dStop").style.display = "none"; $("#dFinish").style.display = "none"; $("#dFixAi").style.display = "none";
   $("#feed").innerHTML = `<div class="msg ai">Loading…</div>`;
   $("#drawer").classList.add("open"); $("#scrim").classList.add("open");
   const r = await fetch(`/api/report?name=${encodeURIComponent(name)}`, { headers: H });
@@ -2325,7 +2326,7 @@ function pickerRows(q, selected, repo) {
     : `<div class="empty" style="padding:16px">No job matches “${esc(q)}”</div>`;
 }
 
-function openDialog(a, presetUrl) {
+function openDialog(a, presetUrl, presetText) {
   const isAi = a.kind !== "cmd";
   const f = $("#dlgForm");
   f.className = "dlg" + (isAi ? " is-ai" : "");
@@ -2341,7 +2342,7 @@ function openDialog(a, presetUrl) {
   f.innerHTML = `
     <div class="dlg-head"><span class="ic">${ic(a.icon)}</span><div><h2>${esc(a.label)}</h2><p>${esc(a.desc)}</p></div></div>
     <div class="dlg-body">
-    ${a.input ? (() => {
+    ${a.input === "url" ? (() => {
       const jobs = knownJobs(a.repo);
       const sel = presetUrl || jobs[0]?.url || "";
       return `${jobs.length ? `<div class="picker"><span class="lbl">Pick a job${presetUrl ? "" : " (newest is selected)"}</span>
@@ -2354,8 +2355,8 @@ function openDialog(a, presetUrl) {
     </div>
     <div class="dlg-foot">${isAi ? `<span class="tag ai" style="margin-right:auto" title="Change it under “AI model” in the sidebar">${ic("spark")}${esc(runModel(a))}</span>` : ""}<button class="btn" value="cancel">Cancel</button><button class="btn ${isAi ? "ai" : "primary"}" id="dlgGo">${ic(isAi ? "spark" : "arrow")}Start</button></div>`;
   $("#dlg").showModal();
-  (a.input && !$("#dlgUrl").value ? $("#dlgUrl") : $("#dlgGo")).focus();
-  if (a.input) {
+  (a.input === "url" && !$("#dlgUrl").value ? $("#dlgUrl") : $("#dlgGo")).focus();
+  if (a.input === "url") {
     $("#dlgList")?.querySelector(".pick.on")?.scrollIntoView({ block: "nearest" });
     $("#dlgList")?.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (!b) return; $("#dlgUrl").value = b.dataset.pick; $("#dlgErr").textContent = ""; $("#dlgList").querySelectorAll(".pick").forEach((x) => x.classList.toggle("on", x === b)); });
     $("#dlgFind")?.addEventListener("input", (e) => { $("#dlgList").innerHTML = pickerRows(e.target.value, $("#dlgUrl").value, a.repo); });
@@ -2363,8 +2364,8 @@ function openDialog(a, presetUrl) {
   }
   $("#dlgGo").onclick = (e) => {
     e.preventDefault();
-    let input;
-    if (a.input) { input = $("#dlgUrl").value.trim(); if (!/^https?:\/\/\S+$/.test(input)) { $("#dlgErr").textContent = "Please paste a full link starting with https://"; return; } }
+    let input = presetText || undefined;
+    if (a.input === "url") { input = $("#dlgUrl").value.trim(); if (!/^https?:\/\/\S+$/.test(input)) { $("#dlgErr").textContent = "Please paste a full link starting with https://"; return; } }
     $("#dlg").close();
     start(a, input);
   };
@@ -2473,6 +2474,7 @@ function updateDrawerHead() {
       $("#dStatus").innerHTML = "";
       $("#dStop").style.display = "none";
       $("#dFinish").style.display = "none";
+      $("#dFixAi").style.display = "none";
       $("#dWait").classList.remove("show");
       $("#composer").classList.remove("show");
     }
@@ -2487,6 +2489,9 @@ function updateDrawerHead() {
   $("#dStatus").innerHTML = `<span class="tag ${j.status}">${j.status === "running" ? `${agentName()} is working…` : (DRAWER_STATUS[j.status] || j.status)}</span>`;
   $("#dStop").style.display = working || waiting ? "" : "none";
   $("#dFinish").style.display = waiting ? "" : "none";
+  const doctorOut = j.actionId === "ops-doctor" ? ($("#feed")?.innerText || (j.tail || []).map((x) => x.line).join("\n")) : "";
+  const canAutoFix = j.actionId === "ops-doctor" && !working && !waiting && (j.status === "failed" || /[⚠✗]|not found|not installed|missing|\b\d+ issues? found/i.test(doctorOut));
+  $("#dFixAi").style.display = canAutoFix ? "" : "none";
   $("#dWait").classList.toggle("show", waiting);
   $("#dWait").innerHTML = `<b>Your turn.</b> ${esc(agentName())} is waiting for your answer — type it below.`;
   const canReply = j.kind === "claude" && j.sessionId && !working;
@@ -2765,6 +2770,12 @@ $("#chips").addEventListener("click", (e) => { const b = e.target.closest("[data
 $("#dFinish").onclick = async () => {
   const r = await fetch("/api/finish", { method: "POST", headers: H, body: JSON.stringify({ jobId: drawerJob }) });
   const d = await r.json(); toast(r.ok ? "Finishing the conversation…" : d.error); setTimeout(refresh, 800);
+};
+$("#dFixAi").onclick = () => {
+  const fixAct = ACTIONS.find((x) => x.id === "ops-fix-setup-ai");
+  if (!fixAct) return;
+  const out = [...$("#feed").querySelectorAll(".msg.out, .msg.err")].map((el) => el.textContent).join("\n").trim() || $("#feed").innerText.trim();
+  openDialog(fixAct, null, out);
 };
 addEventListener("hashchange", () => { const p = location.hash.slice(1) || "overview"; if (p !== page) { page = p; render(true); } });
 

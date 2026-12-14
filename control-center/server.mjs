@@ -118,6 +118,20 @@ const ACTIONS = [
   { id: "ops-dedup", repo: "ops", stage: "tracker", icon: "broom", label: "Remove duplicate applications", kind: "cmd", cmd: [process.execPath, "dedup-tracker.mjs"], desc: "Cleans up repeated rows in your application list." },
   { id: "ops-normalize", repo: "ops", stage: "tracker", icon: "broom", label: "Tidy application statuses", kind: "cmd", cmd: [process.execPath, "normalize-statuses.mjs"], desc: "Makes status names consistent (e.g. 'applied' vs 'Applied')." },
   { id: "ops-doctor", repo: "ops", stage: "setup", icon: "shield", label: "Check my setup", kind: "cmd", cmd: [process.execPath, "doctor.mjs"], desc: "Confirms career-ops is installed and configured correctly." },
+  { id: "ops-fix-setup-ai", model: "sonnet", effort: "medium", repo: "ops", stage: "setup", icon: "spark", label: "Auto-fix setup with AI", kind: "claude", input: "text",
+    prompt: `Fix all setup issues in career-ops so doctor.mjs passes cleanly. Follow these steps:
+1. Run \`bun doctor.mjs\` (or \`node doctor.mjs\`) in the career-ops directory to inspect every current error and warning.
+2. Check what user data already exists in the workspace: \`career-ops/cv.md\`, \`../local-data/base-resume/\`, \`../control-center/profile/facts.json\`, and \`../ai-job-search/CLAUDE.md\` (plus templates \`config/profile.example.yml\`, \`modes/_profile.template.md\`, \`templates/portals.example.yml\`, and \`examples/cv-example.md\`).
+3. Fix each reported issue using ONLY real facts from the user's CV/profile (never invent roles, companies, metrics, or skills):
+   - If multiple agent CLIs are on PATH and none is selected, run \`node remember-cli.mjs <cli>\` matching the active provider (\`antigravity\` or \`claude\`).
+   - If \`config/profile.yml\` is missing, create it from \`config/profile.example.yml\` (or \`onboard-write.mjs\`) populated from the user's CV/facts.
+   - If \`modes/_profile.md\` is missing, create it from \`modes/_profile.template.md\` tailored to the user's real background.
+   - If \`portals.yml\` is missing, copy \`templates/portals.example.yml\` to \`portals.yml\`.
+   - If \`cv.md\` has structure warnings (e.g. unrecognized \`## Experience\` heading, \`### Company — Location\`, bold \`**Title**\`, or dates line), reformat \`cv.md\` to match \`examples/cv-example.md\` while preserving 100% of the user's original content.
+   - If \`web\` UI dependencies are missing and \`web/package.json\` exists, run \`npm --prefix web ci\` (or report if skipped).
+   - If any personal preferences (target roles, locations, salary/notice period) cannot be inferred from existing files, ask the user briefly in one message before finalizing.
+4. Re-run \`bun doctor.mjs\` (or \`node doctor.mjs\`) at the end and summarize what was fixed and the final doctor result.`,
+    desc: "Runs doctor.mjs, fixes missing config/profile files and cv.md formatting using your real resume/profile data, and re-checks setup." },
   // career-ops — AI
   { id: "ops-pipeline-ai", model: "sonnet", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Let AI review my job list", kind: "claude", prompt: "/career-ops pipeline", desc: "Claude scores every job waiting for review against your CV and writes a report for each." },
   { id: "ops-eval-url-ai", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Review one job with AI", kind: "claude", prompt: "/career-ops", input: "url", desc: "Full review: checks the job is open and fits your rules, scores it against your CV (x/5) and saves a report. Score 3.0+: also makes a tailored CV PDF. 4.5+: drafts form answers. Adds it to your tracker." },
@@ -705,7 +719,9 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
   const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
   const trackedApp = ensureTrackedJobForAction(action, input);
   const noteCtx = { appFolder: trackedApp?.folder_path || null };
-  const rawPrompt = action.kind === "claude" ? (input ? `${action.prompt} ${input}` : action.prompt) : null;
+  const rawPrompt = action.kind === "claude"
+    ? (input ? (action.input === "text" ? `${action.prompt}\n\nLatest doctor.mjs output:\n\`\`\`\n${input}\n\`\`\`` : `${action.prompt} ${input}`) : action.prompt)
+    : null;
   const prompt = rawPrompt && getAgentProvider() === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
@@ -2910,6 +2926,8 @@ const server = http.createServer(async (req, res) => {
           if (!/^https?:$/.test(u.protocol)) throw 0;
           input = u.toString();
         } catch { return json(res, 400, { error: "a valid http(s) URL is required" }); }
+      } else if (action.input === "text" && b?.input) {
+        input = String(b.input).trim().slice(0, 6000) || null;
       }
       const clash = [...jobs.values()].find((j) => ["running", "waiting"].includes(j.status) && j.actionId === action.id && (!input || j.input === input));
       if (clash && !b.force) return json(res, 409, { error: `"${action.label}" is already running`, jobId: clash.id });
