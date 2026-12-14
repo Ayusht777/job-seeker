@@ -266,16 +266,25 @@ export function createProfileStore({ dir, repos }) {
       save(facts);
       return sync();
     },
-    // Add a batch: validate everything first, persist once, sync once.
+    // Add a batch: validate everything first, deduplicate skills already recorded, persist once, sync once.
     addMany(inputs) {
       const list = Array.isArray(inputs) ? inputs : [inputs];
       const facts = load();
+      const normKey = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9+#]/g, "");
+      const seenSkills = new Set(facts.filter((x) => x.type === "skill").map((x) => normKey(x.title)));
+      let added = 0;
       for (const input of list) {
         const f = validate(input);
+        if (f.type === "skill") {
+          const k = normKey(f.title);
+          if (!k || seenSkills.has(k)) continue;
+          seenSkills.add(k);
+        }
         facts.push({ id: crypto.randomUUID(), ...f, addedAt: new Date().toISOString() });
+        added++;
       }
-      if (!facts.length) return { facts, results: {} };
-      if (list.length) save(facts);
+      if (!facts.length || !added) return { facts, results: {} };
+      save(facts);
       return sync();
     },
     // From a conversation: skip anything already recorded here, or (for skills) already known to both tools.

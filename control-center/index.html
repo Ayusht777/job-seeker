@@ -687,7 +687,8 @@ const PF_TYPES = [
   ["skill", "spark", "Skill"], ["project", "brief", "Project"], ["certification", "check", "Certification"],
   ["experience", "send", "Achievement at a job"], ["other", "info", "Other info"],
 ];
-ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio" };
+ui.pf = { type: "skill", title: "", detail: "", employer: "", date: "", tools: "", editing: null, gapsPicked: [], view: "aio", skillCat: "all" };
+let RESUME_SKILLS = null, resumeSkillsLoading = false, resumeSkillsError = null;
 let BESTCV = null, bestCvBuildSeen = null;
 let BASE_RESUME = null, baseResumeLoading = false, baseResumeError = null, baseResumeSaving = false;
 let ATS_CHECK = null, atsChecking = false, atsError = null;
@@ -734,13 +735,116 @@ const PF_WHERE = {
   other: "career-ops profile notes · ai-job-search profile (Additional facts) — not your CV",
 };
 const PF_PLACEHOLDER_RE = /^\[.+\]$/;
+const COMMON_SKILL_CATS = [
+  ["all", "All"],
+  ["devops", "DevOps & Cloud"],
+  ["backend", "Backend & Data"],
+  ["frontend", "Frontend"],
+  ["ai", "AI & Core"],
+];
+const COMMON_SKILL_GROUPS = {
+  devops: ["Docker", "Kubernetes", "Terraform", "AWS", "GCP", "Azure", "Linux", "CI/CD", "GitHub Actions", "Ansible", "Helm", "Prometheus", "Grafana", "Bash"],
+  backend: ["Python", "Go", "Node.js", "TypeScript", "Java", "PostgreSQL", "MySQL", "MongoDB", "Redis", "Kafka", "RabbitMQ", "REST", "GraphQL", "gRPC"],
+  frontend: ["React", "Next.js", "JavaScript", "TypeScript", "Tailwind CSS", "Playwright"],
+  ai: ["PyTorch", "TensorFlow", "Pandas", "Spark", "Elasticsearch", "Git", "Agile"],
+};
+const normSkillKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9+#]/g, "");
+function parseSkillInput(raw) {
+  return String(raw || "").split(",").map((x) => x.trim()).filter(Boolean);
+}
+function commonSkillTags(cat = "all") {
+  const src = cat === "all" ? Object.values(COMMON_SKILL_GROUPS).flat() : (COMMON_SKILL_GROUPS[cat] || []);
+  const seen = new Set();
+  return src.filter((s) => {
+    const k = normSkillKey(s);
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+function toggleSkillInDraft(name) {
+  const target = normSkillKey(name);
+  if (!target) return;
+  const list = parseSkillInput(ui.pf.title);
+  const idx = list.findIndex((x) => normSkillKey(x) === target);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(name);
+  ui.pf.title = list.join(", ");
+  const errEl = $("#pfErr");
+  if (errEl) errEl.textContent = "";
+  render(true);
+}
+async function grabSkillsFromResume() {
+  if (resumeSkillsLoading) return;
+  resumeSkillsLoading = true;
+  resumeSkillsError = null;
+  render(true);
+  try {
+    const r = await fetch("/api/profile/resume-skills", { headers: H });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Couldn't extract skills (HTTP ${r.status})`);
+    RESUME_SKILLS = d;
+    const picked = (d.skills || []).filter((s) => !s.alreadyAdded);
+    toast(d.skills?.length ? `Found ${d.skills.length} skills in ${d.filename} (${picked.length} new)` : `No skill keywords found in ${d.filename}`);
+  } catch (e) {
+    resumeSkillsError = e?.message || "Couldn't extract skills from resume";
+    toast(resumeSkillsError);
+  } finally {
+    resumeSkillsLoading = false;
+    render(true);
+  }
+}
 
 function pfEnrichCard(f, fields) {
+  const activeBase = BASE_RESUME?.active || null;
+  const savedKeys = new Set((PROFILE?.facts || []).filter((x) => x.type === "skill").map((x) => normSkillKey(x.title)));
+  const draftKeys = new Set(parseSkillInput(f.title).map(normSkillKey));
+  const commonList = commonSkillTags(f.skillCat || "all");
+  const resumeList = RESUME_SKILLS?.skills || [];
+  const newResumeSkills = resumeList.filter((s) => !s.alreadyAdded && !savedKeys.has(normSkillKey(s.name)));
+  const skillHelpers = f.type === "skill" && !f.editing ? `
+    <div class="pf-skill-bar">
+      <button type="button" class="btn sm" id="pfGrabSkillsBtn" ${resumeSkillsLoading || !activeBase ? "disabled" : ""} title="${activeBase ? `Extract skills from ${esc(activeBase.filename)}` : "Upload or paste a base resume first"}">${ic("spark")}${resumeSkillsLoading ? "Scanning resume…" : "Grab skills from resume"}</button>
+      ${f.title?.trim() ? `<button type="button" class="btn sm ghost" id="pfClearSkillsBtn">Clear selected</button>` : `<span class="small muted">${activeBase ? `Source: ${esc(activeBase.filename)}` : "Upload a base resume to grab skills"}</span>`}
+    </div>
+    ${resumeSkillsError ? `<div class="err-text" style="margin-top:8px">${esc(resumeSkillsError)}</div>` : ""}
+    ${RESUME_SKILLS ? `<div class="pf-skill-picker">
+      <div class="pf-skill-head">
+        <b>From ${esc(RESUME_SKILLS.filename)} (${resumeList.length} found)</b>
+        <div class="row" style="gap:6px">
+          ${newResumeSkills.length ? `<button type="button" class="btn sm" id="pfSelectAllResBtn">Select all new (${newResumeSkills.length})</button>` : ""}
+          <button type="button" class="btn sm ghost" id="pfHideResSkillsBtn">Hide</button>
+        </div>
+      </div>
+      ${resumeList.length ? `<div class="chipset">${resumeList.map((s) => {
+        const k = normSkillKey(s.name);
+        const already = s.alreadyAdded || savedKeys.has(k);
+        const picked = draftKeys.has(k);
+        return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" data-pickskill="${esc(s.name)}" title="${already ? "Already saved in your profile (click to add anyway)" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : ""}${esc(s.name)}</button>`;
+      }).join("")}</div>` : `<p class="small muted" style="margin:0">No standard skill names found in this resume.</p>`}
+    </div>` : ""}
+    <div class="pf-skill-picker">
+      <div class="pf-skill-head">
+        <b>Common skills</b>
+        <div class="pill-row">
+          ${COMMON_SKILL_CATS.map(([id, label]) => `<button type="button" class="pill-btn ${(f.skillCat || "all") === id ? "on" : ""}" data-skillcat="${id}">${label}</button>`).join("")}
+        </div>
+      </div>
+      <div class="chipset">
+        ${commonList.map((name) => {
+          const k = normSkillKey(name);
+          const already = savedKeys.has(k);
+          const picked = draftKeys.has(k);
+          return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" data-pickskill="${esc(name)}" title="${already ? "Already saved in your profile" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : "+ "}${esc(name)}</button>`;
+        }).join("")}
+      </div>
+    </div>` : "";
   return `<div class="card">
     <div class="card-head"><h2>${f.editing ? "Edit a fact" : "Add to your profile"}</h2>${f.editing ? `<button class="btn sm ghost" data-pfcancel>Cancel edit</button>` : ""}</div>
     <p class="sub">Saved to ${PF_WHERE[f.type]}</p>
     ${f.editing ? "" : `<div class="pf-types">${PF_TYPES.map(([t, icn, label]) => `<button data-pftype="${t}" class="${f.type === t ? "on" : ""}">${ic(icn)}${label}</button>`).join("")}</div>`}
     <div class="pf-grid">${fields}</div>
+    ${skillHelpers}
     <div class="err-text" id="pfErr" style="margin-top:8px"></div>
     <div class="pf-actions"><button class="btn primary" id="pfSave">${ic(f.editing ? "check" : "plus")}${f.editing ? "Save changes" : "Save to both tools"}</button></div>
     <p class="small muted" style="margin:10px 0 0">Only add things that are true — both tools use this as evidence in CVs and applications.</p>
@@ -985,7 +1089,7 @@ async function uploadBaseResumeFile() {
     if (!r.ok) throw new Error(d.error || `Upload failed (HTTP ${r.status})`);
     BASE_RESUME = { active: d.active || null, history: d.history || [] };
     if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
-    ATS_CHECK = null; atsError = null;
+    ATS_CHECK = null; atsError = null; RESUME_SKILLS = null; resumeSkillsError = null;
     toast(`Base resume saved: ${file.name}`);
   } catch (e) {
     toast(e?.message || "Couldn't upload base resume");
@@ -1011,7 +1115,7 @@ async function saveBaseResumeText() {
     if (!r.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
     BASE_RESUME = { active: d.active || null, history: d.history || [] };
     if (TRACKING) TRACKING.baseResume = BASE_RESUME.active;
-    ATS_CHECK = null; atsError = null;
+    ATS_CHECK = null; atsError = null; RESUME_SKILLS = null; resumeSkillsError = null;
     ui.baseRes.text = "";
     toast(`Base resume saved: ${filename}`);
   } catch (e) {
@@ -2563,6 +2667,27 @@ document.addEventListener("click", (e) => {
     if (code) navigator.clipboard?.writeText(code).then(() => toast("Copied setup commands")).catch(() => toast("Copy failed — select text manually"));
   }
   if (e.target.closest("#pfSave")) saveProfileForm();
+  if (e.target.closest("#pfGrabSkillsBtn")) grabSkillsFromResume();
+  if (e.target.closest("#pfClearSkillsBtn")) { ui.pf.title = ""; render(true); }
+  if (e.target.closest("#pfHideResSkillsBtn")) { RESUME_SKILLS = null; resumeSkillsError = null; render(true); }
+  if (e.target.closest("#pfSelectAllResBtn")) {
+    const saved = new Set((PROFILE?.facts || []).filter((x) => x.type === "skill").map((x) => normSkillKey(x.title)));
+    const cur = parseSkillInput(ui.pf.title);
+    const curKeys = new Set(cur.map(normSkillKey));
+    for (const s of RESUME_SKILLS?.skills || []) {
+      const k = normSkillKey(s.name);
+      if (!s.alreadyAdded && !saved.has(k) && !curKeys.has(k)) {
+        cur.push(s.name);
+        curKeys.add(k);
+      }
+    }
+    ui.pf.title = cur.join(", ");
+    render(true);
+  }
+  const pickSkill = e.target.closest("[data-pickskill]");
+  if (pickSkill) toggleSkillInDraft(pickSkill.dataset.pickskill);
+  const skillCat = e.target.closest("[data-skillcat]");
+  if (skillCat) { ui.pf.skillCat = skillCat.dataset.skillcat; render(true); }
   if (e.target.closest("#baseResUploadBtn")) uploadBaseResumeFile();
   if (e.target.closest("#baseResTextBtn")) saveBaseResumeText();
   if (e.target.closest("#baseResAtsBtn")) runAtsCheck();

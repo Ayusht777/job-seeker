@@ -1919,6 +1919,35 @@ function saveCoverLetterContent(app, content) {
   return { absPath: abs, fileName: name, filePath: path.relative(ROOT, abs).split(path.sep).join("/") };
 }
 
+const RESUME_TECH_TERMS = [
+  "JavaScript", "TypeScript", "Python", "Go", "Rust", "Java", "C++", "C#", "Ruby", "PHP", "Swift", "Kotlin", "Scala", "Bash", "SQL", "NoSQL",
+  "PostgreSQL", "MySQL", "MongoDB", "Redis", "Elasticsearch", "DynamoDB", "SQLite",
+  "React", "Next.js", "Angular", "Vue", "Node.js", "Express", "FastAPI", "Django", "Flask", "Spring Boot", "Tailwind CSS",
+  "Docker", "Kubernetes", "Helm", "Terraform", "Ansible", "Packer", "AWS", "Azure", "GCP", "Linux", "Git", "GitHub Actions", "GitLab CI", "Jenkins", "ArgoCD", "CI/CD",
+  "Prometheus", "Grafana", "Datadog", "Nginx", "Vault", "CloudFormation",
+  "GraphQL", "REST", "gRPC", "Kafka", "RabbitMQ", "Spark", "Hadoop", "Pandas", "NumPy", "TensorFlow", "PyTorch", "Machine Learning", "Agile", "Scrum",
+];
+
+function extractSkillsFromResumeText(baseText) {
+  const words = new Map();
+  const add = (raw) => {
+    const w = cleanText(raw).replace(/^[•*-]\s*/, "");
+    if (!w || w.length < 2 || w.length > 40) return;
+    const key = w.toLowerCase();
+    if (!words.has(key)) words.set(key, w);
+  };
+  const sections = resumeSections(baseText);
+  for (const group of parseSkillsSection(sections.Skills || [])) {
+    for (const kw of group.keywords) add(kw);
+  }
+  const text = String(baseText || "");
+  for (const term of RESUME_TECH_TERMS) {
+    const esc = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    if (new RegExp(`(?<![a-z0-9_])${esc}(?![a-z0-9_+#])`, "i").test(text)) add(term);
+  }
+  return [...words.values()];
+}
+
 function coverSkillWords(baseText, facts) {
   const words = new Map();
   const add = (raw) => {
@@ -1927,16 +1956,11 @@ function coverSkillWords(baseText, facts) {
     const key = w.toLowerCase();
     if (!words.has(key)) words.set(key, w);
   };
-  const sections = resumeSections(baseText);
-  for (const group of parseSkillsSection(sections.Skills || [])) for (const kw of group.keywords) add(kw);
+  for (const kw of extractSkillsFromResumeText(baseText)) add(kw);
   for (const f of Array.isArray(facts) ? facts : []) {
     if (f?.type === "skill" && f.title) add(f.title);
     if (f?.type === "project" && f.tools) String(f.tools).split(/[,;/]+/).forEach(add);
   }
-  // Well-known terms that genuinely appear in the resume text.
-  const known = ["javascript", "typescript", "python", "java", "go", "rust", "c++", "c#", "ruby", "php", "swift", "kotlin", "scala", "sql", "nosql", "postgresql", "mysql", "mongodb", "redis", "elasticsearch", "react", "angular", "vue", "node.js", "express", "django", "flask", "spring", "kubernetes", "docker", "terraform", "aws", "azure", "gcp", "linux", "git", "graphql", "rest", "grpc", "kafka", "rabbitmq", "spark", "hadoop", "pandas", "numpy", "tensorflow", "pytorch", "machine learning", "ci/cd", "agile", "scrum"];
-  const lower = String(baseText || "").toLowerCase();
-  for (const term of known) if (lower.includes(term)) add(term);
   return [...words.values()];
 }
 
@@ -2517,6 +2541,21 @@ const server = http.createServer(async (req, res) => {
         files: Object.fromEntries(Object.entries(profile.files).map(([k, f]) => [k, { tool: f.tool, label: f.label, exists: fs.existsSync(f.path) }])),
         current: { aio: strip(profile.read("aioProfile")), ops: strip(profile.read("opsCv")) },
       });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/profile/resume-skills") {
+      const base = getActiveBaseResume();
+      const active = base?.active || null;
+      if (!active || !String(active.extracted_text || "").trim()) {
+        return json(res, 404, { error: "Upload a base resume with readable text first." });
+      }
+      const normKey = (t) => String(t || "").toLowerCase().replace(/[^a-z0-9+#]/g, "");
+      const saved = new Set(profile.list().filter((x) => x.type === "skill").map((x) => normKey(x.title)));
+      const skills = extractSkillsFromResumeText(active.extracted_text).map((name) => ({
+        name,
+        alreadyAdded: saved.has(normKey(name)),
+      }));
+      return json(res, 200, { ok: true, filename: active.filename, skills });
     }
 
     if (req.method === "POST" && url.pathname.startsWith("/api/profile/")) {
