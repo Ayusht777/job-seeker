@@ -417,6 +417,14 @@ td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overf
   .step .bubble { margin: 0; grid-row: span 3; }
   .step::before { display: none; }
 }
+@media (max-width: 1100px) and (min-width: 861px) {
+  .side-foot { padding: 10px 8px; gap: 4px; }
+  .side-foot label { font-size: 12px; margin-bottom: 6px; display: block; }
+  .side-foot select { padding: 6px 6px; font-size: 12px; }
+  .side-foot .nav { padding: 5px 8px; font-size: 12px; }
+  .side-foot .nav.on { padding: 5px 8px; }
+  .side-foot button { padding: 5px 8px; font-size: 12px; }
+}
 @media (max-width: 520px) { .g4 { grid-template-columns: 1fr; } }
 /* Phones: each job becomes a small card instead of a table row. */
 @media (max-width: 640px) {
@@ -445,16 +453,16 @@ td.company { white-space: nowrap; max-width: 180px; overflow: hidden; text-overf
   </header>
   <div class="progress" id="dProg"><i></i></div>
   <div class="feed" id="feed"></div>
-  <div class="waiting-banner" id="dWait"><b>Your turn.</b> Claude is waiting for your answer — type it below.</div>
+  <div class="waiting-banner" id="dWait"><b>Your turn.</b> Waiting for your answer — type it below.</div>
   <div class="composer" id="composer">
     <div class="chips" id="chips"></div>
-    <div class="box"><textarea id="replyBox" rows="1" placeholder="Type your answer to Claude…"></textarea><button class="btn primary" id="sendBtn">Send</button></div>
+    <div class="box"><textarea id="replyBox" rows="1" placeholder="Type your answer…"></textarea><button class="btn primary" id="sendBtn">Send</button></div>
     <div class="hint" id="composerHint">Enter to send · Shift+Enter for a new line</div>
   </div>
   <footer>
     <span id="dStatus"></span>
     <span style="flex:1"></span>
-    <button type="button" class="btn sm" id="dFinish" style="display:none" title="End this conversation (closes any browser Claude opened)"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Finish</button>
+    <button type="button" class="btn sm" id="dFinish" style="display:none" title="End this conversation (closes any browser the agent opened)"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>Finish</button>
     <button class="btn sm danger" id="dStop">Stop</button>
   </footer>
 </div>
@@ -488,7 +496,41 @@ const dur = (a, b) => { const s = Math.max(0, Math.round(((b || Date.now()) - a)
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 const REPO = { ops: "career-ops", aio: "ai-job-search", root: "Firecrawl" };
 let PROVIDER = "agy", CONNECTED_MODELS = [];
+const agentName = () => PROVIDER === "agy" ? "Antigravity" : "Claude";
 const modelPref = () => { try { return localStorage.getItem("cc-model") || "smart"; } catch { return "smart"; } };
+const effortPref = () => { try { return localStorage.getItem("cc-effort") || "auto"; } catch { return "auto"; } };
+const profileTab = () => { try { return localStorage.getItem("cc-profileTab") || "all"; } catch { return "all"; } };
+const appsTab = () => { try { return localStorage.getItem("cc-appsTab") || "all"; } catch { return "all"; } };
+const EFFORT_OPTS = [
+  ["auto", "Auto (by task)"],
+  ["low", "Low (fast)"],
+  ["medium", "Medium"],
+  ["high", "High"],
+  ["max", "Max (deepest)"],
+];
+async function switchProvider(nextProvider) {
+  if (!["agy", "claude"].includes(nextProvider)) return;
+  const pp = $("#providerPref");
+  if (pp) pp.disabled = true;
+  try {
+    const r = await fetch("/api/tools-config", { method: "POST", headers: H, body: JSON.stringify({ op: "save-env", agentProvider: nextProvider }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Failed to switch AI provider");
+    TOOLS_CFG = d;
+    PROVIDER = d.provider || d.config?.agentProvider || nextProvider;
+    ui.toolsProvider = PROVIDER;
+    if (Array.isArray(d.models)) CONNECTED_MODELS = d.models;
+    if (pp) pp.value = PROVIDER;
+    syncModelSelect();
+    if (page === "settings") render(true);
+    toast(`AI provider: ${PROVIDER}`);
+  } catch (err) {
+    if (pp) pp.value = PROVIDER;
+    toast(err.message);
+  } finally {
+    if (pp) pp.disabled = false;
+  }
+}
 function modelOptions() {
   return [{ id: "smart", label: "Smart (recommended)" }, ...CONNECTED_MODELS];
 }
@@ -528,7 +570,8 @@ function runModel(a) {
     const direct = PROVIDER !== "agy" && a.model && CONNECTED_MODELS.find((m) => m.id === a.model);
     label = direct ? direct.label : (PROVIDER !== "agy" && a.model) ? `${a.model} (smart)` : "Default model";
   }
-  return label + (a.effort ? ` · ${a.effort} effort` : "");
+  const eff = effortPref() !== "auto" ? effortPref() : a.effort;
+  return label + (eff ? ` · ${eff} effort` : "");
 }
 const PERM_LABELS = { auto: "Act on its own (safe actions)", acceptEdits: "Edit files, skip anything else", dontAsk: "Only pre-approved tools", plan: "Plan only, change nothing" };
 
@@ -681,16 +724,29 @@ function renderNav() {
         <label>When AI runs, it may…
           <select id="perm">${PERMS.map((m) => `<option value="${m}">${PERM_LABELS[m] || m}</option>`).join("")}</select>
         </label>
-        <label title="Smart picks a fast connected model for routine steps and a high-capability model for reviews and CVs">AI model (<span id="providerTag">${esc(PROVIDER)}</span>)
+        <label>AI provider
+          <select id="providerPref">
+            <option value="agy">agy (Antigravity)</option>
+            <option value="claude">claude (Claude Code)</option>
+          </select>
+        </label>
+        <label title="Smart picks a fast connected model for routine steps and a high-capability model for reviews and CVs">AI model
           <select id="modelPref">${modelOptions().map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</select>
+        </label>
+        <label title="Controls reasoning depth passed via --effort">Effort
+          <select id="effortPref">${EFFORT_OPTS.map(([id, lbl]) => `<option value="${id}">${lbl}</option>`).join("")}</select>
         </label>
         <button class="nav" data-theme-toggle>${ic("moon")}Light / dark</button>
       </div>`;
     const sel = $("#perm"); sel.value = perm();
     sel.onchange = () => { try { localStorage.setItem("cc-perm", sel.value); } catch {} };
+    const pp = $("#providerPref"); pp.value = PROVIDER;
+    pp.onchange = () => switchProvider(pp.value);
     syncModelSelect();
     const ms = $("#modelPref");
     ms.onchange = () => { try { localStorage.setItem("cc-model", ms.value); } catch {} toast(`AI model: ${modelLabel(ms.value)}`); };
+    const ef = $("#effortPref"); ef.value = effortPref();
+    ef.onchange = () => { try { localStorage.setItem("cc-effort", ef.value); } catch {} toast(`Effort: ${EFFORT_OPTS.find((x) => x[0] === ef.value)?.[1] || ef.value}`); };
   }
   $("#sideNav").innerHTML = sideHtml;
   $("#conn").innerHTML = STATE ? `<span class="dot on"></span>Connected · live` : `<span class="dot"></span>Offline`;
@@ -750,20 +806,21 @@ function nextStep() {
   if (!o.setup.cv || !o.setup.profile) return { t: "Finish setting up career-ops", d: "Add your CV (cv.md) and profile so jobs can be matched to you. Open a Claude terminal in career-ops and say \"set me up\".", acts: ["ops-doctor"] };
   if (running().some((j) => j.actionId === "ops-pipeline-ai")) return { t: "AI is reviewing your jobs", d: "Sit tight — a report appears for each job as it's scored. You can watch progress live.", acts: [] };
   if (o.pipeline.pending > 0 && o.reports.count === 0) return { t: `Review the ${fmt(o.pipeline.pending)} jobs waiting for you`, d: `Your search found ${fmt(o.pipeline.pending)} roles that match your job titles. Let AI score them all against your CV, or pick a few yourself.`, acts: ["ops-pipeline-ai"], also: "ops" };
-  if (a.scrape.seen === 0) return { t: "Try ai-job-search's AI search too", d: "It uses Claude to search job sites that career-ops doesn't cover, then ranks them for you.", acts: ["aio-scrape-ai"] };
+  if (a.scrape.seen === 0) return { t: "Try ai-job-search's AI search too", d: `It uses ${agentName()} to search job sites that career-ops doesn't cover, then ranks them for you.`, acts: ["aio-scrape-ai"] };
   if (a.rank.top.length && !a.tracker.total) return { t: `Apply to your best match: ${a.rank.top[0].company}`, d: `${a.rank.top[0].title} scored ${a.rank.top[0].score}/100 (${a.rank.top[0].verdict || "ranked"}). Start with a tailored CV and cover letter.`, acts: [], also: "aio" };
   if (a.scrape.seen > 0 && a.rank.ranked === 0) return { t: "Rank the jobs ai-job-search found", d: `${fmt(a.scrape.seen)} jobs are waiting to be scored.`, acts: ["aio-rank-ai"] };
   const hrs = o.scan.lastAt ? (Date.now() - Date.parse(o.scan.lastAt)) / 36e5 : 999;
   if (hrs > 24) return { t: "Search for fresh jobs", d: `Your last search was ${ago(o.scan.lastAt)}. New roles get posted every day.`, acts: ["ops-scan"] };
-  return { t: "Apply to your best match", d: "Pick a job and let Claude fill in its application form. You check it and press Submit.", acts: ["ops-fill-form"] };
+  return { t: "Apply to your best match", d: `Pick a job and let ${agentName()} fill in its application form. You check it and press Submit.`, acts: ["ops-fill-form"] };
 }
 
 function statusCard() {
   const r = running(), ext = externalScripts(), sessions = claudeSessions(), w = waitingJobs();
   const n = r.length + ext.length;
   let headline, detail;
-  if (!n) { headline = "Everything is idle"; detail = `Last job search ${ago(STATE.repos.ops.scan.lastAt)}.${sessions.length ? ` ${sessions.length} Claude chat window${sessions.length > 1 ? "s are" : " is"} open in your terminals.` : ""}`; }
-  else if (w.length) { headline = w.length > 1 ? `Claude is waiting for your answer in ${w.length} conversations` : `Claude is waiting for your answer: ${w[0].label}`; detail = "Open it to read what Claude asked and reply."; }
+  const agent = agentName();
+  if (!n) { headline = "Everything is idle"; detail = `Last job search ${ago(STATE.repos.ops.scan.lastAt)}.${sessions.length ? ` ${sessions.length} ${agent} chat window${sessions.length > 1 ? "s are" : " is"} open in your terminals.` : ""}`; }
+  else if (w.length) { headline = w.length > 1 ? `${agent} is waiting for your answer in ${w.length} conversations` : `${agent} is waiting for your answer: ${w[0].label}`; detail = `Open it to read what ${agent} asked and reply.`; }
   else { headline = (r[0] ? r[0].label : describeExternal(ext[0])) + (n > 1 ? ` + ${n - 1} more` : ""); detail = "Working in the background. You can close this page; it keeps going."; }
   const rows = [
     ...r.map((j) => `<div class="run-row"><span class="dot busy"></span><span>${esc(j.label)} <span style="opacity:.75">· ${REPO[j.repo]} · ${j.status === "waiting" ? "waiting for you" : `<span data-dur="${j.startedAt}">${dur(j.startedAt)}</span>`}</span></span><button class="btn sm" data-open="${j.id}">${j.status === "waiting" ? "Reply" : "Watch"}</button></div>`),
@@ -848,7 +905,7 @@ function livenessCard() {
 
 function scanRunsCard() {
   const runs = STATE.repos.ops.scan.runs.slice(-8);
-  return `<div class="card"><div class="card-head"><h2>Recent searches</h2></div><p class="sub">New jobs added to your list each time career-ops searched</p>
+  return `<div class="card span2"><div class="card-head"><h2>Recent searches</h2></div><p class="sub">New jobs added to your list each time career-ops searched</p>
     ${runs.length ? columns(runs.map((r) => ({ label: new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), value: r.added, tip: `${new Date(r.at).toLocaleString()} · ${fmt(r.found)} scanned` })), { unit: "new jobs" }) : emptyChart("No searches yet.")}</div>`;
 }
 
@@ -861,7 +918,7 @@ function renderOverview() {
     <div class="card next-card"><div class="eyebrow">Suggested next step</div><div class="headline">${esc(n.t)}</div><p>${esc(n.d)}</p>
       <div class="btns">${n.acts.map(actionBtn).join("")}${n.also ? `<button class="btn" data-nav="${n.also}">Browse the list ${ic("arrow")}</button>` : ""}</div></div>
   </div>
-  ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; choose Firecrawl Local v2, Cloud, or Auto for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="providers">${ic("globe")}Set up Firecrawl</button></div>` : ""}
+  ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; choose Firecrawl Local v2, Cloud, or Auto for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="settings">${ic("globe")}Set up Firecrawl</button></div>` : ""}
   <section class="grid g4">
     ${stat("search", "Jobs scanned", fmt(o.scan.historyRows + a.scrape.seen), `last search ${ago(o.scan.lastAt)}`)}
     ${stat("inbox", "Waiting for review", fmt(o.pipeline.pending), `${fmt((o.pipeline.byRegion || {}).india || 0)} in India · ${fmt((o.pipeline.byRegion || {}).remote || 0)} remote · ${fmt((o.pipeline.byRegion || {}).abroad || 0)} abroad`)}
@@ -1044,6 +1101,7 @@ function renderProfile() {
     return `<div class="empty"><h3>Loading your profile…</h3></div>`;
   }
   const P = PROFILE, f = ui.pf;
+  const ptab = f.profileTab || profileTab();
   const fields = PF_FIELDS[f.type].map(([k, label, ph, cls, kind]) => `<label class="field ${cls || ""}">${label}
       ${kind === "textarea" ? `<textarea id="pf-${k}" data-pf="${k}" placeholder="${esc(ph)}">${esc(f[k])}</textarea>`
       : kind === "select" ? `<select id="pf-${k}" data-pf="${k}"><option value="">Choose a job…</option>${P.employers.map((e) => `<option ${f[k] === e ? "selected" : ""}>${esc(e)}</option>`).join("")}</select>`
@@ -1051,14 +1109,27 @@ function renderProfile() {
   const gaps = [...P.gaps.onlyAio.map((x) => ({ s: x, from: "ai-job-search" })), ...P.gaps.onlyOps.map((x) => ({ s: x, from: "career-ops" }))];
   const groups = PF_TYPES.map(([t, icn, label]) => [t, icn, label, P.facts.filter((x) => x.type === t)]).filter((g) => g[3].length);
   const fileRows = Object.values(P.files);
+  const showResume = ptab === "all" || ptab === "resume";
+  const showBestCv = ptab === "all" || ptab === "bestcv";
+  const showFacts = ptab === "all" || ptab === "facts";
+  const pTabs = [
+    ["all", "All sections"],
+    ["resume", "Base Resume & ATS"],
+    ["bestcv", "Best 2-Page CV"],
+    ["facts", "Profile Facts & Sync"],
+  ];
   return `
-  <div class="topbar"><div><h1>My profile</h1><p class="lead">One profile for both tools. Anything you add here — or tell Claude in a dashboard chat — is saved in this app and written into <b>career-ops</b> and <b>ai-job-search</b>, so both use it when scoring jobs and writing CVs. Your existing profile is never changed or removed — additions go into their own marked sections.</p></div></div>
+  <div class="topbar"><div><h1>My profile &amp; CV</h1><p class="lead">One profile for both tools. Anything you add here — or tell ${agentName()} in a dashboard chat — is saved in this app and written into <b>career-ops</b> and <b>ai-job-search</b>, so both use it when scoring jobs and writing CVs.</p></div></div>
 
-  ${baseResumeCard()}
+  <div class="subtabs" role="tablist" aria-label="Profile sections">
+    ${pTabs.map(([id, label]) => `<button type="button" role="tab" aria-selected="${ptab === id}" class="${ptab === id ? "on" : ""}" data-profile-tab="${id}">${label}</button>`).join("")}
+  </div>
 
-  ${bestCvCard()}
+  ${showResume ? baseResumeCard() : ""}
 
-  <div class="grid g2" style="align-items:start;margin-top:16px">
+  ${showBestCv ? bestCvCard() : ""}
+
+  ${showFacts ? `<div class="grid g2" style="align-items:start;margin-top:16px">
     <div class="card">
       <div class="card-head"><h2>${f.editing ? "Edit" : "Add to your profile"}</h2>${f.editing ? `<button class="btn sm ghost" data-pfcancel>Cancel edit</button>` : ""}</div>
       <p class="sub">Saved to: ${PF_WHERE[f.type]}</p>
@@ -1091,7 +1162,7 @@ function renderProfile() {
 
   <div class="section-title"><h2>Your profile today</h2><div class="seg">${[["aio", "ai-job-search profile"], ["ops", "career-ops CV"]].map(([k, l]) => `<button data-pfview="${k}" class="${f.view === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
   <div class="card"><p class="sub">What the tool has on file right now, as you set it up (read-only). Additions above are written alongside this, never over it.</p>
-    <div class="profile-view">${md(P.current[f.view] || "_Not found._")}</div></div>`;
+    <div class="profile-view">${md(P.current[f.view] || "_Not found._")}</div></div>` : ""}`;
 }
 
 function baseResumeCard() {
@@ -1640,11 +1711,23 @@ function renderApps() {
   const applied = all.filter((r) => APPLIED_RE.test(r.status || ""));
   const count = (re) => all.filter((r) => re.test(r.status || "")).length;
   const rows = ui.appsShow === "applied" ? applied : all;
+  const tab = ui.appsTab || appsTab();
+  const showSqlite = tab === "all" || tab === "sqlite";
+  const showTools = tab === "all" || tab === "tools";
+  const sqliteCount = (TRACKING?.applications || []).length;
+  const tabs = [
+    ["all", `All trackers`],
+    ["sqlite", `My Applications (SQLite)${sqliteCount ? ` · ${sqliteCount}` : ""}`],
+    ["tools", `Tool Trackers · ${all.length}`],
+  ];
   return `
-  <div class="topbar"><div><h1>Applications</h1><p class="lead">Track applications in SQLite with per-job resume versions, alongside the tool trackers from <b>career-ops</b> and <b>ai-job-search</b>.</p></div></div>
-  ${renderTrackingCard()}
-  <details open style="margin-top:18px">
-    <summary class="small muted" style="cursor:pointer;font-weight:600;margin-bottom:12px">Tool trackers (career-ops &amp; ai-job-search · ${fmt(all.length)} total)</summary>
+  <div class="topbar"><div><h1>Applications</h1><p class="lead">Track applications in SQLite with per-job resume versions and cover letters, alongside the trackers from <b>career-ops</b> and <b>ai-job-search</b>.</p></div></div>
+  <div class="subtabs" role="tablist" aria-label="Applications view">
+    ${tabs.map(([id, label]) => `<button type="button" role="tab" aria-selected="${tab === id}" class="${tab === id ? "on" : ""}" data-apps-tab="${id}">${label}</button>`).join("")}
+  </div>
+  ${showSqlite ? renderTrackingCard() : ""}
+  ${showTools ? `<section style="${showSqlite ? "margin-top:20px" : ""}">
+    <div class="section-title" style="margin-top:0"><h2>Tool trackers (career-ops &amp; ai-job-search)</h2><span class="small muted">${fmt(all.length)} reviewed</span></div>
     <div class="grid g4">
       ${stat("send", "Applied", fmt(applied.length), applied.length ? `latest ${ago(applied[0].date)}` : "none yet")}
       ${stat("chat", "Interviewing", fmt(count(/interview|responded/i)), "replies & interviews")}
@@ -1663,10 +1746,10 @@ function renderApps() {
           <td class="col-loc small muted">${r.source === "ops" ? "career-ops" : "ai-job-search"}</td>
           <td class="acts">${r.report ? `<button class="btn sm" data-report="${esc(r.report)}" data-title="${esc(r.company + " · " + r.role)}">${ic("file")}<span class="bl">Report</span></button>` : ""}</td>
         </tr>`).join("")}</tbody></table></div>`
-        : `<div class="empty"><div class="ic">${ic("send")}</div><h3>${ui.appsShow === "applied" ? "No applications yet" : "Nothing reviewed yet"}</h3>${ui.appsShow === "applied" ? "When you submit a form and tell Claude “I submitted it”, the job shows up here." : "Use “Review” on a job to get started."}</div>`}
+        : `<div class="empty"><div class="ic">${ic("send")}</div><h3>${ui.appsShow === "applied" ? "No applications yet" : "Nothing reviewed yet"}</h3>${ui.appsShow === "applied" ? `When you submit a form and tell ${agentName()} “I submitted it”, the job shows up here.` : "Use “Review” on a job to get started."}</div>`}
     </section>
-    <section>${insight(`A job counts as <b>applied</b> once its status says Applied (or later: Interview, Offer, Rejected). After you submit a form, tell Claude <b>“I submitted it”</b> in the chat and it updates the status for you.`)}</section>
-  </details>`;
+    <section>${insight(`A job counts as <b>applied</b> once its status says Applied (or later: Interview, Offer, Rejected). After you submit a form, tell ${agentName()} <b>“I submitted it”</b> in the chat and it updates the status for you.`)}</section>
+  </section>` : ""}`;
 }
 
 async function openReport(name, title) {
@@ -2028,6 +2111,15 @@ async function saveToolsEnvConfig() {
     if (TOOLS_CFG?.config) {
       ui.toolsUsajobsEmail = TOOLS_CFG.config.usajobsEmail || "";
       ui.toolsFreehireUrl = TOOLS_CFG.config.freehireUrl || "https://freehire.me";
+      if (TOOLS_CFG.config.agentProvider) ui.toolsProvider = TOOLS_CFG.config.agentProvider;
+    }
+    if (d.provider) {
+      PROVIDER = d.provider;
+      const pp = $("#providerPref"); if (pp) pp.value = PROVIDER;
+    }
+    if (Array.isArray(d.models)) {
+      CONNECTED_MODELS = d.models;
+      syncModelSelect();
     }
     ui.toolsUsajobsKey = "";
     ui.toolsFreehireToken = "";
@@ -2061,7 +2153,6 @@ function renderAiBrowserCard() {
           <select id="toolsProvider">
             <option value="agy" ${(ui.toolsProvider || cfg.agentProvider) === "agy" ? "selected" : ""}>agy (Antigravity)</option>
             <option value="claude" ${(ui.toolsProvider || cfg.agentProvider) === "claude" ? "selected" : ""}>claude (Claude Code)</option>
-            <option value="opencode" ${(ui.toolsProvider || cfg.agentProvider) === "opencode" ? "selected" : ""}>opencode (OpenCode)</option>
           </select>
         </label>
         <label class="field">Browser Engine <code>AGENT_BROWSER_ENGINE</code>
@@ -2401,7 +2492,7 @@ function openDialog(a, presetUrl) {
 }
 
 async function start(a, input) {
-  const r = await fetch("/api/run", { method: "POST", headers: H, body: JSON.stringify({ id: a.id, input, permissionMode: perm(), modelPref: modelPref() }) });
+  const r = await fetch("/api/run", { method: "POST", headers: H, body: JSON.stringify({ id: a.id, input, permissionMode: perm(), modelPref: modelPref(), effort: effortPref() }) });
   const d = await r.json();
   if (!r.ok) { toast(d.error || "Couldn't start"); if (d.jobId) openDrawer(d.jobId); return; }
   toast(`Started: ${a.label}`);
@@ -2510,18 +2601,19 @@ function updateDrawerHead() {
   }
   const working = ["running", "stopping", "finishing"].includes(j.status);
   const waiting = j.status === "waiting";
-  $("#dRepo").textContent = REPO[j.repo] + (j.kind === "claude" ? " · conversation with Claude" : j.kind === "cvbuild" ? " · CV build (one AI step)" : " · script");
+  $("#dRepo").textContent = REPO[j.repo] + (j.kind === "claude" ? ` · conversation with ${agentName()}` : j.kind === "cvbuild" ? " · CV build (one AI step)" : " · script");
   $("#dTitle").textContent = j.label;
   $("#dMeta").textContent = `Started ${ago(j.startedAt)}${j.kind !== "cmd" && j.model ? ` · ${modelLabel(j.model)}${j.effort ? " · " + j.effort + " effort" : ""}` : ""}${j.input ? " · " + j.input.replace(/^https?:\/\//, "").slice(0, 60) : ""}${j.costUsd != null ? ` · AI cost so far $${j.costUsd.toFixed(2)}` : ""}`;
   $("#dProg").style.visibility = working ? "visible" : "hidden";
-  $("#dStatus").innerHTML = `<span class="tag ${j.status}">${DRAWER_STATUS[j.status] || j.status}</span>`;
+  $("#dStatus").innerHTML = `<span class="tag ${j.status}">${j.status === "running" ? `${agentName()} is working…` : (DRAWER_STATUS[j.status] || j.status)}</span>`;
   $("#dStop").style.display = working || waiting ? "" : "none";
   $("#dFinish").style.display = waiting ? "" : "none";
   $("#dWait").classList.toggle("show", waiting);
+  $("#dWait").innerHTML = `<b>Your turn.</b> ${esc(agentName())} is waiting for your answer — type it below.`;
   const canReply = j.kind === "claude" && j.sessionId && !working;
   $("#composer").classList.toggle("show", !!canReply || (j.kind === "claude" && working));
   $("#replyBox").disabled = !canReply; $("#sendBtn").disabled = !canReply;
-  $("#replyBox").placeholder = working ? "Claude is working — you can reply when it's your turn" : waiting ? "Type your answer to Claude…" : "Send a message to continue this conversation…";
+  $("#replyBox").placeholder = working ? `${agentName()} is working — you can reply when it's your turn` : waiting ? `Type your answer to ${agentName()}…` : "Send a message to continue this conversation…";
   $("#chips").innerHTML = waiting ? quickReplies(j).map((t) => `<button data-chip="${esc(t)}">${esc(t)}</button>`).join("") : "";
   $("#composerHint").textContent = waiting ? "Enter to send · Shift+Enter for a new line · Finish when you're done" : !working && canReply ? "This conversation ended — sending a message picks it up where it left off." : "";
 }
@@ -2678,6 +2770,10 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#toolsSaveBtn") || e.target.closest("[data-toolssave]")) saveToolsEnvConfig();
   const stab = e.target.closest("[data-settingstab]");
   if (stab) { ui.settingsTab = stab.dataset.settingstab; render(true); }
+  const ptab = e.target.closest("[data-profile-tab]");
+  if (ptab) { ui.pf.profileTab = ptab.dataset.profileTab; try { localStorage.setItem("cc-profileTab", ui.pf.profileTab); } catch {} render(true); }
+  const atab = e.target.closest("[data-apps-tab]");
+  if (atab) { ui.appsTab = atab.dataset.appsTab; try { localStorage.setItem("cc-appsTab", ui.appsTab); } catch {} render(true); }
   const mcpTog = e.target.closest("[data-mcptoggle]");
   if (mcpTog) toggleToolItem("mcp-toggle", mcpTog.dataset.mcptoggle, mcpTog.dataset.enable === "1");
   const plugTog = e.target.closest("[data-plugintoggle]");
@@ -2812,7 +2908,8 @@ async function refresh(eager = false) {
     PERMS = d.permissionModes;
     PROVIDER = d.provider || PROVIDER;
     CONNECTED_MODELS = Array.isArray(d.models) ? d.models : [];
-    const pt = $("#providerTag"); if (pt) pt.textContent = PROVIDER;
+    const pp = $("#providerPref"); if (pp) pp.value = PROVIDER;
+    const ef = $("#effortPref"); if (ef) ef.value = effortPref();
     syncModelSelect();
   } catch {}
   loadProviders();

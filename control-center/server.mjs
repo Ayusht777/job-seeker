@@ -243,12 +243,14 @@ function updateRootEnv(updates) {
   if (Object.keys(clean).length) writeEnvFile(ENV_PATH, clean);
 }
 
-// AGENT_PROVIDER is read on every call so switching it in Providers takes effect immediately.
+// AGENT_PROVIDER is read on every call so switching it in the sidebar or Settings takes effect immediately.
 function getAgentProvider() {
   const raw = (process.env.AGENT_PROVIDER || "").trim().toLowerCase();
-  if (raw === "agy" || raw === "claude" || raw === "opencode") return raw;
-  return onPath("agy") && !onPath("claude") ? "agy" : onPath("opencode") && !onPath("claude") ? "opencode" : "claude";
+  if (raw === "agy" || raw === "claude") return raw;
+  return onPath("agy") && !onPath("claude") ? "agy" : "claude";
 }
+
+const EFFORT_LEVELS = ["auto", "low", "medium", "high", "max"];
 
 function parseAgyModelsOutput(raw) {
   const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
@@ -264,18 +266,6 @@ function parseAgyModelsOutput(raw) {
 
 function discoverConnectedModels(force = false) {
   if (connectedModelsCache?.length && !force) return Promise.resolve(connectedModelsCache);
-  if (getAgentProvider() === "opencode" && onPath("opencode")) {
-    if (connectedModelsPending && !force) return connectedModelsPending;
-    connectedModelsPending = new Promise((resolve) => {
-      execFile("opencode", ["models"], { timeout: 20000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-        const models = String(stdout || "").replace(/\r/g, "\n").split("\n").map((l) => l.trim()).filter((l) => /^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i.test(l)).map((id) => ({ id, label: id }));
-        if (models.length) connectedModelsCache = models;
-        connectedModelsPending = null;
-        resolve(connectedModelsCache || []);
-      });
-    });
-    return connectedModelsPending;
-  }
   if (getAgentProvider() !== "agy" || !onPath("agy")) {
     connectedModelsCache = CLAUDE_MODELS;
     return Promise.resolve(connectedModelsCache);
@@ -374,22 +364,6 @@ function saveHistory(job) {
 function renderAgentEvent(job, obj) {
   const sid = obj.conversation_id || obj.session_id || obj.sessionID;
   if (sid) job.sessionId = sid;
-  if (getAgentProvider() === "opencode") {
-    if (obj.type === "error") {
-      job.agentFailed = true;
-      emit(job, obj.error?.message || obj.message || "OpenCode error", "err");
-      return;
-    }
-    const txt = obj.part?.text || (obj.type === "text" ? obj.text : null);
-    if (txt && String(txt).trim()) {
-      const clean = captureFacts(job, String(txt));
-      if (clean.trim()) { emit(job, clean, "ai"); job.lastAi = clean; }
-    }
-    if (obj.part?.type === "tool" && obj.part?.tool) {
-      emit(job, `${obj.part.tool}`, "tool");
-    }
-    return;
-  }
   if (obj.type === "system" && obj.subtype === "init") return;
   if (obj.type === "assistant") {
     for (const c of obj.message?.content || []) {
@@ -594,22 +568,15 @@ function agentNote(action, context = {}) {
   ].filter(Boolean).join("\n\n");
 }
 
-function agentArgv(action, mode, resumeId, model, context = {}, promptText = "") {
+function agentArgv(action, mode, resumeId, model, context = {}, effortOverride = null) {
   const note = agentNote(action, context);
-  if (getAgentProvider() === "opencode") {
-    const argv = ["opencode", "run", "--format", "json"];
-    if (mode === "auto") argv.push("--auto");
-    if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
-    if (resumeId) argv.push("--session", resumeId);
-    argv.push(promptText ? `${promptText}\n\n${note}` : note);
-    return argv;
-  }
+  const effort = effortOverride || action.effort || null;
   if (getAgentProvider() === "agy") {
     const agyMode = mode === "acceptEdits" ? "accept-edits" : mode === "plan" ? "plan" : "auto";
     const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
     if (action.addDir) argv.push("--add-dir", action.addDir);
     if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
-    if (action.effort) argv.push("--effort", action.effort);
+    if (effort) argv.push("--effort", effort);
     if (resumeId) argv.push("--conversation", resumeId);
     if (process.env.AGY_SETTINGS) argv.push("--settings", process.env.AGY_SETTINGS);
     return argv;
@@ -618,7 +585,7 @@ function agentArgv(action, mode, resumeId, model, context = {}, promptText = "")
     "--permission-mode", mode, "--append-system-prompt", note, "--disallowedTools", "AskUserQuestion"];
   if (action.addDir) argv.push("--add-dir", action.addDir);
   if (model) argv.push("--model", model);
-  if (action.effort) argv.push("--effort", action.effort);
+  if (effort) argv.push("--effort", effort);
   if (resumeId) argv.push("--resume", resumeId);
   return argv;
 }
@@ -639,7 +606,7 @@ function runProcess(job, argv, firstMessage) {
     notify(job, "end");
     return;
   }
-  const usesStdin = job.kind === "claude" && getAgentProvider() !== "opencode";
+  const usesStdin = job.kind === "claude";
   const proc = spawn(bin, argv.slice(1), {
     cwd: repo.dir, detached: true, stdio: [usesStdin ? "pipe" : "ignore", "pipe", "pipe"],
     env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
@@ -695,7 +662,7 @@ function runProcess(job, argv, firstMessage) {
   });
 }
 
-function startJob(action, { input, permissionMode, modelPref }) {
+function startJob(action, { input, permissionMode, modelPref, effort }) {
   const repo = REPOS[action.repo] || { name: "workspace", dir: ROOT };
   const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : "auto";
   const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
@@ -706,10 +673,11 @@ function startJob(action, { input, permissionMode, modelPref }) {
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
   const model = getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
-  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, rawPrompt);
+  const chosenEffort = ["low", "medium", "high", "max"].includes(effort) ? effort : (action.effort || null);
+  const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, chosenEffort);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
-    argv, cwd: repo.dir, mode, model: model || "default", effort: action.effort || null, input: input || null,
+    argv, cwd: repo.dir, mode, model: model || "default", effort: chosenEffort, input: input || null,
     trackingFolder: noteCtx.appFolder, status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
     tail: [], sessionId: null, costUsd: null,
     logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }),
@@ -733,10 +701,12 @@ function runCvBuild(job, model) {
   emit(job, "Gathering your profile, the CV template and ai-job-search's CV rules…", "sys");
   const inp = gatherInputs(aio);
   if (!inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
+  const effort = job.effort || null;
   const argv = getAgentProvider() === "agy"
     ? ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands"]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", CV_SYSTEM];
+  if (effort) argv.push("--effort", effort);
   if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
   if (!onPath(argv[0])) {
     emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
@@ -851,7 +821,7 @@ function replyToJob(job, text) {
   if (!resumeModel && job.model && job.model !== "default") job.model = "default";
   const noteCtx = { appFolder: job.trackingFolder || null };
   const resumedPrompt = getAgentProvider() === "agy" ? `${text}\n\n${agentNote(action, noteCtx)}` : text;
-  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx, text), resumedPrompt);
+  runProcess(job, agentArgv(action, job.mode || "auto", job.sessionId, resumeModel, noteCtx, job.effort || null), resumedPrompt);
   notify(job, "state");
 }
 
@@ -1222,7 +1192,7 @@ function externalProcs() {
       const cands = out.split("\n").map((l) => l.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/)).filter(Boolean)
         .map(([, pid, etime, cmd]) => ({ pid: +pid, etime, cmd }))
         .filter((p) => p.pid !== process.pid && !ours.has(p.pid))
-        .filter((p) => /^(node|bun|python3?)\s+\S+\.(mjs|js|py)\b/.test(p.cmd.replace(/^\S*\//, "")) || /^(\S*\/)?(claude|agy|opencode)(\s|$)/.test(p.cmd));
+        .filter((p) => /^(node|bun|python3?)\s+\S+\.(mjs|js|py)\b/.test(p.cmd.replace(/^\S*\//, "")) || /^(\S*\/)?(claude|agy)(\s|$)/.test(p.cmd));
       if (!cands.length) return resolve([]);
       execFile("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", cands.map((c) => c.pid).join(",")], (e2, out2) => {
         const cwd = {}; let cur;
@@ -1233,8 +1203,8 @@ function externalProcs() {
           const tokens = String(c.cmd || "").split(/\s+/);
           const names = [path.basename(tokens[0] || ""), path.basename(tokens[1] || "")];
           const isClaude = names.includes("claude");
-          // Claude, agy and opencode are interactive agent sessions — never SIGTERM them from the dashboard.
-          const isInteractive = names.some((n) => /^(claude|agy|opencode)(\.(mjs|js))?$/.test(n));
+          // Claude and agy are interactive agent sessions — never SIGTERM them from the dashboard.
+          const isInteractive = names.some((n) => /^(claude|agy)(\.(mjs|js))?$/.test(n));
           return { ...c, cwd: dir, repo, isClaude, isInteractive };
         }).filter((c) => c.repo));
       });
@@ -2136,7 +2106,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/actions") {
       const models = await discoverConnectedModels();
-      return json(res, 200, { actions: ACTIONS, permissionModes: PERMISSION_MODES, provider: getAgentProvider(), models, modelPrefs: ["smart", ...models.map((m) => m.id)] });
+      return json(res, 200, { actions: ACTIONS, permissionModes: PERMISSION_MODES, provider: getAgentProvider(), models, modelPrefs: ["smart", ...models.map((m) => m.id)], effortLevels: EFFORT_LEVELS });
     }
     if (req.method === "GET" && url.pathname === "/api/models") {
       const models = await discoverConnectedModels(url.searchParams.get("refresh") === "1");
@@ -2676,7 +2646,11 @@ const server = http.createServer(async (req, res) => {
         const updates = {};
         const prev = getSetting("tools_config", {}) || {};
         const nextCfg = { ...(typeof prev === "object" && prev ? prev : {}) };
-        if (b.agentProvider === "agy" || b.agentProvider === "claude" || b.agentProvider === "opencode") {
+        if (b.agentProvider === "agy" || b.agentProvider === "claude") {
+          if (getAgentProvider() !== b.agentProvider) {
+            connectedModelsCache = null;
+            connectedModelsPending = null;
+          }
           updates.AGENT_PROVIDER = b.agentProvider;
           nextCfg.agentProvider = b.agentProvider;
         }
@@ -2733,7 +2707,8 @@ const server = http.createServer(async (req, res) => {
         }
         updateRootEnv(updates);
         setSetting("tools_config", nextCfg);
-        return json(res, 200, { ok: true, ...(await getToolsConfig()) });
+        const models = updates.AGENT_PROVIDER ? await discoverConnectedModels(true) : undefined;
+        return json(res, 200, { ok: true, ...(await getToolsConfig()), ...(models ? { provider: getAgentProvider(), models } : {}) });
       }
       return json(res, 400, { error: "Unknown op" });
     }
@@ -2828,7 +2803,7 @@ const server = http.createServer(async (req, res) => {
       }
       const clash = [...jobs.values()].find((j) => ["running", "waiting"].includes(j.status) && j.actionId === action.id && (!input || j.input === input));
       if (clash && !b.force) return json(res, 409, { error: `"${action.label}" is already running`, jobId: clash.id });
-      const job = startJob(action, { input, permissionMode: b.permissionMode, modelPref: b.modelPref });
+      const job = startJob(action, { input, permissionMode: b.permissionMode, modelPref: b.modelPref, effort: b.effort });
       return json(res, 200, { jobId: job.id });
     }
 
@@ -2908,7 +2883,7 @@ try {
   initDb();
   const savedTools = getSetting("tools_config", null);
   if (savedTools && typeof savedTools === "object") {
-    if (savedTools.agentProvider && !process.env.AGENT_PROVIDER) process.env.AGENT_PROVIDER = String(savedTools.agentProvider);
+    if ((savedTools.agentProvider === "agy" || savedTools.agentProvider === "claude") && !process.env.AGENT_PROVIDER) process.env.AGENT_PROVIDER = String(savedTools.agentProvider);
     if (savedTools.browserEngine && !process.env.AGENT_BROWSER_ENGINE) process.env.AGENT_BROWSER_ENGINE = String(savedTools.browserEngine);
     if (typeof savedTools.lightpandaTelemetry === "boolean" && process.env.LIGHTPANDA_DISABLE_TELEMETRY === undefined) {
       process.env.LIGHTPANDA_DISABLE_TELEMETRY = savedTools.lightpandaTelemetry ? "true" : "false";

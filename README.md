@@ -36,7 +36,7 @@ Before cloning and running commands, it helps to know what each external piece a
 
 1. **JavaScript runtime — Bun (recommended) or Node.js >= 22.13:** Runs the dashboard server, SQLite database, and `career-ops` scripts. Node 22.13+ is needed for the built-in `node:sqlite` module.
 2. **Git & Python >= 3.10:** `git` clones `career-ops` and `ai-job-search`. Python runs helper scripts in `ai-job-search` (progress reports, PDF verification, update checks).
-3. **At least one AI CLI (`agy`, `claude`, or `opencode`):** Local scripts like `scan.mjs` and URL scraping are free, while AI steps (reviewing jobs, ranking, writing tailored CVs, filling forms) spawn whichever AI CLI you pick.
+3. **At least one AI CLI (`agy` or `claude`):** Local scripts like `scan.mjs` and URL scraping are free, while AI steps (reviewing jobs, ranking, writing tailored CVs, filling forms) spawn whichever AI CLI you pick.
 4. **Poppler (`pdftotext` & `pdfinfo`):** Extracts text and page counts from PDFs. The dashboard uses it when you upload a PDF base resume, run an ATS readability check, or build your 2-page best CV.
 5. **LaTeX (`lualatex` via TinyTeX or MiKTeX):** Compiles `.tex` CVs into PDFs for **Build my best CV** and `ai-job-search` applications. If you only want job scanning, Markdown CVs, cover letters, and tracking, you can skip LaTeX at first.
 6. **Browser tools (optional, needed for JS-heavy scraping and form filling):**
@@ -50,7 +50,7 @@ Check what you already have on your machine:
 bun --version        # or: node --version (needs >= 22.13)
 python3 --version    # >= 3.10
 git --version
-agy --version        # or: claude --version, or: opencode --version
+agy --version        # or: claude --version
 pdftotext -v
 lualatex --version
 ```
@@ -127,7 +127,7 @@ Want a different port or a specific AI CLI?
 ```bash
 CC_PORT=4700 bun run start
 AGENT_PROVIDER=claude bun run start
-AGENT_PROVIDER=opencode bun run start
+AGENT_PROVIDER=claude bun run start
 ```
 
 Open `http://localhost:4600` in your browser. To verify the server from a terminal:
@@ -150,18 +150,17 @@ Beginners often wonder where job filtering happens because there are two stages:
 
 ## AI providers, model discovery, and Smart mode
 
-[control-center/server.mjs](control-center/server.mjs) checks `AGENT_PROVIDER` on every run (so switching it in **Providers** takes effect immediately without editing code). When `AGENT_PROVIDER` is not set, it picks `agy` if `agy` is on `PATH` and `claude` isn't, then `opencode` if `opencode` is on `PATH` and `claude` isn't, and falls back to `claude`.
+[control-center/server.mjs](control-center/server.mjs) checks `AGENT_PROVIDER` on every run (so switching it in **Providers** takes effect immediately without editing code). When `AGENT_PROVIDER` is not set, it picks `agy` if `agy` is on `PATH` and `claude` isn't, and falls back to `claude`.
 
 | Provider | Setup & flags | How models are listed |
 |---|---|---|
 | `agy` (Antigravity) | Run `agy login` once. Set `AGY_SETTINGS=/path/to/settings.json` to pass `--settings`. | Discovered live via `agy models`. |
-| `opencode` | Uses your existing OpenCode auth/config; runs `opencode run --format json`. | Discovered live via `opencode models` (`provider/model` IDs). |
 | `claude` (Claude Code) | Uses your existing Claude Code login. | Static `opus`, `sonnet`, and `haiku` choices. |
 
 The **AI model** dropdown in the sidebar defaults to **Smart (recommended)**:
 
 - For routine steps (form filling, board scans, ranking), Smart picks a faster connected model (`medium`/`low`/`flash`/`mini`/`lite` on `agy`, or `sonnet`).
-- For deeper steps (individual job reviews, tailored CVs, **Build my best CV**), Smart picks a higher-capability model (`high`/`pro`/`max` on `agy`, or your default/Opus model).
+- For deeper steps (individual job reviews, tailored CVs, **Build my best CV**), Smart picks a higher-capability model (`high`/`pro`/`max` on `agy`, or your default model).
 
 ---
 
@@ -187,7 +186,7 @@ Plugin toggles run `agy plugin list` and `agy plugin enable|disable <name>`. Thi
 
 - `career-ops` (`1.41.0`, `gemini-cli` source, 2 hooks)
 
-Note: MCP and plugin toggles invoke the `agy` CLI under the hood, so `agy` needs to be on your `PATH` to toggle them even if you run AI jobs with `claude` or `opencode`.
+Note: MCP and plugin toggles invoke the `agy` CLI under the hood, so `agy` needs to be on your `PATH` to toggle them even if you run AI jobs with `claude`.
 
 ### Workspace skills (`.agents/skills/`)
 
@@ -204,7 +203,7 @@ Disabling a skill simply moves its symlink/folder into `.agents/skills-disabled/
 
 The bottom of the **Tools, Skills & MCP Config** card saves these directly to SQLite and `.env`:
 
-- `AGENT_PROVIDER` — `agy`, `claude`, or `opencode`.
+- `AGENT_PROVIDER` — `agy` or `claude`.
 - `AGENT_BROWSER_ENGINE` — `chrome` (default) or `lightpanda` (falls back to `chrome` if the `lightpanda` binary isn't installed).
 - `LIGHTPANDA_DISABLE_TELEMETRY` — `true` (default) or `false`.
 - `USAJOBS_API_KEY` & `USAJOBS_EMAIL` — free key + email (sent as `User-Agent`) for the official USAJOBS REST API.
@@ -306,7 +305,7 @@ Everything personal stays on your disk:
 - **`agy` isn't installed:** Use Claude Code or OpenCode instead:
   ```bash
   AGENT_PROVIDER=claude bun run start
-  AGENT_PROVIDER=opencode bun run start
+  AGENT_PROVIDER=claude bun run start
   ```
   (Or swap `bun run start` for `node control-center/server.mjs`. Just note that the MCP server and plugin toggles in **Providers → Tools, Skills & MCP Config** still require `agy`.)
 - **Firecrawl or Docker isn't available:** You don't need Docker. Direct HTTP (Tier 1) and `agent-browser` (Tier 2) work without Firecrawl. If you want Tier 3, either add a Cloud `FIRECRAWL_API_KEY` in **Providers → Firecrawl Setup** (or `.env`), or compile `firecrawl-local` manually with Rust and a C compiler as shown above.
