@@ -141,7 +141,22 @@ const ACTIONS = [
 // Self-test conversation (only with CC_SELFTEST=1): cheap model, no tools, checks the chat round-trip.
 if (process.env.CC_SELFTEST) ACTIONS.push({ id: "selftest", repo: "ops", stage: "setup", icon: "spark", label: "Self-test", kind: "claude", model: process.env.CC_SELFTEST_MODEL || "haiku",
   prompt: "Self-test. Ask me one yes/no question, then wait.", desc: "Chat round-trip check" });
-const PERMISSION_MODES = ["auto", "acceptEdits", "dontAsk", "plan"];
+// Provider-accurate capabilities. agy (Antigravity) and claude (Claude Code) accept different
+// permission modes and effort levels, so the dashboard asks the server what is valid per provider
+// instead of hard-coding one list for both.
+const PROVIDER_CAPABILITIES = {
+  agy: {
+    permissionModes: ["auto", "acceptEdits", "plan"],
+    effortLevels: ["auto", "none", "low", "medium", "high", "xhigh", "max"],
+  },
+  claude: {
+    permissionModes: ["auto", "acceptEdits", "dontAsk", "plan"],
+    effortLevels: ["auto", "low", "medium", "high", "max"],
+  },
+};
+const capsForProvider = (p = getAgentProvider()) => PROVIDER_CAPABILITIES[p] || PROVIDER_CAPABILITIES.claude;
+// Legacy fallbacks for callers without a provider context (Claude Code's set is the safe subset).
+const PERMISSION_MODES = PROVIDER_CAPABILITIES.claude.permissionModes;
 const CLAUDE_MODELS = [
   { id: "opus", label: "Opus (best quality)" },
   { id: "sonnet", label: "Sonnet (fast / lower cost)" },
@@ -221,11 +236,14 @@ async function getToolsConfig() {
     if (mcpRes.ok) mcpServers = parseMcpList(mcpRes.stdout);
     if (pluginRes.ok) plugins = parsePluginList(pluginRes.stdout);
   }
+  const caps = capsForProvider();
   return {
     agyAvailable,
     mcpServers,
     plugins,
     skills: listSkills(),
+    permissionModes: caps.permissionModes,
+    effortLevels: caps.effortLevels,
     config: {
       agentProvider: getAgentProvider(),
       browserEngine: process.env.AGENT_BROWSER_ENGINE || "chrome",
@@ -262,7 +280,11 @@ function getAgentProvider() {
   return onPath("agy") && !onPath("claude") ? "agy" : "claude";
 }
 
-const EFFORT_LEVELS = ["auto", "low", "medium", "high", "max"];
+const EFFORT_LEVELS = PROVIDER_CAPABILITIES.claude.effortLevels;
+
+// Accept only what the active provider supports; anything else falls back to a safe default.
+const validPermissionMode = (mode, caps = capsForProvider()) => caps.permissionModes.includes(mode) ? mode : "auto";
+const validEffort = (effort, caps = capsForProvider()) => caps.effortLevels.filter((e) => e !== "auto").includes(effort) ? effort : null;
 
 function parseAgyModelsOutput(raw) {
   const clean = String(raw || "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\r/g, "\n");
@@ -582,9 +604,11 @@ function agentNote(action, context = {}) {
 
 function agentArgv(action, mode, resumeId, model, context = {}, effortOverride = null) {
   const note = agentNote(action, context);
-  const effort = effortOverride || action.effort || null;
+  const caps = capsForProvider();
+  const permMode = validPermissionMode(mode, caps);
+  const effort = validEffort(effortOverride || action.effort || null, caps);
   if (getAgentProvider() === "agy") {
-    const agyMode = mode === "acceptEdits" ? "accept-edits" : mode === "plan" ? "plan" : "auto";
+    const agyMode = permMode === "acceptEdits" ? "accept-edits" : permMode === "plan" ? "plan" : "auto";
     const argv = ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode];
     if (action.addDir) argv.push("--add-dir", action.addDir);
     if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
@@ -594,7 +618,7 @@ function agentArgv(action, mode, resumeId, model, context = {}, effortOverride =
     return argv;
   }
   const argv = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--permission-mode", mode, "--append-system-prompt", note, "--disallowedTools", "AskUserQuestion"];
+    "--permission-mode", permMode, "--append-system-prompt", note, "--disallowedTools", "AskUserQuestion"];
   if (action.addDir) argv.push("--add-dir", action.addDir);
   if (model) argv.push("--model", model);
   if (effort) argv.push("--effort", effort);
@@ -676,7 +700,8 @@ function runProcess(job, argv, firstMessage) {
 
 function startJob(action, { input, permissionMode, modelPref, effort }) {
   const repo = REPOS[action.repo] || { name: "workspace", dir: ROOT };
-  const mode = PERMISSION_MODES.includes(permissionMode) ? permissionMode : "auto";
+  const caps = capsForProvider();
+  const mode = validPermissionMode(permissionMode, caps);
   const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
   const trackedApp = ensureTrackedJobForAction(action, input);
   const noteCtx = { appFolder: trackedApp?.folder_path || null };
@@ -685,7 +710,7 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
   const prefs = modelPrefsList();
   const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
   const model = getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
-  const chosenEffort = ["low", "medium", "high", "max"].includes(effort) ? effort : (action.effort || null);
+  const chosenEffort = validEffort(effort, caps) || validEffort(action.effort, caps);
   const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, chosenEffort);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
@@ -713,7 +738,7 @@ function runCvBuild(job, model) {
   emit(job, "Gathering your profile, the CV template and ai-job-search's CV rules…", "sys");
   const inp = gatherInputs(aio);
   if (!inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
-  const effort = job.effort || null;
+  const effort = validEffort(job.effort);
   const argv = getAgentProvider() === "agy"
     ? ["agy", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands"]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -2125,11 +2150,13 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/actions") {
       const models = await discoverConnectedModels();
-      return json(res, 200, { actions: ACTIONS, permissionModes: PERMISSION_MODES, provider: getAgentProvider(), models, modelPrefs: ["smart", ...models.map((m) => m.id)], effortLevels: EFFORT_LEVELS });
+      const caps = capsForProvider();
+      return json(res, 200, { actions: ACTIONS, permissionModes: caps.permissionModes, effortLevels: caps.effortLevels, provider: getAgentProvider(), models, modelPrefs: ["smart", ...models.map((m) => m.id)] });
     }
     if (req.method === "GET" && url.pathname === "/api/models") {
       const models = await discoverConnectedModels(url.searchParams.get("refresh") === "1");
-      return json(res, 200, { provider: getAgentProvider(), models });
+      const caps = capsForProvider();
+      return json(res, 200, { provider: getAgentProvider(), models, permissionModes: caps.permissionModes, effortLevels: caps.effortLevels });
     }
 
     if (req.method === "GET" && url.pathname === "/api/stream") {
@@ -2750,8 +2777,9 @@ const server = http.createServer(async (req, res) => {
         }
         updateRootEnv(updates);
         setSetting("tools_config", nextCfg);
+        const caps = capsForProvider();
         const models = updates.AGENT_PROVIDER ? await discoverConnectedModels(true) : undefined;
-        return json(res, 200, { ok: true, ...(await getToolsConfig()), ...(models ? { provider: getAgentProvider(), models } : {}) });
+        return json(res, 200, { ok: true, ...(await getToolsConfig()), provider: getAgentProvider(), permissionModes: caps.permissionModes, effortLevels: caps.effortLevels, ...(models ? { models } : {}) });
       }
       return json(res, 400, { error: "Unknown op" });
     }

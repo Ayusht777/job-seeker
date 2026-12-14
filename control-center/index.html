@@ -67,18 +67,34 @@ const dur = (a, b) => { const s = Math.max(0, Math.round(((b || Date.now()) - a)
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 const REPO = { ops: "career-ops", aio: "ai-job-search", root: "Firecrawl" };
 let PROVIDER = "agy", CONNECTED_MODELS = [];
+// Provider capabilities — mirrored from server.mjs so the sidebar renders correctly before the first API call.
+const PROVIDER_CAPS = {
+  agy: {
+    perms: ["auto", "acceptEdits", "plan"],
+    efforts: ["auto", "none", "low", "medium", "high", "xhigh", "max"],
+  },
+  claude: {
+    perms: ["auto", "acceptEdits", "dontAsk", "plan"],
+    efforts: ["auto", "low", "medium", "high", "max"],
+  },
+};
+const capsFor = (p = PROVIDER) => PROVIDER_CAPS[p] || PROVIDER_CAPS.claude;
+let CAP_PROVIDER = null, CAP_PERMS = capsFor().perms, CAP_EFFORTS = capsFor().efforts;
 const agentName = () => PROVIDER === "agy" ? "Antigravity" : "Claude";
 const modelPref = () => { try { return localStorage.getItem("cc-model") || "smart"; } catch { return "smart"; } };
 const effortPref = () => { try { return localStorage.getItem("cc-effort") || "auto"; } catch { return "auto"; } };
 const profileTab = () => { try { return localStorage.getItem("cc-profileTab") || "all"; } catch { return "all"; } };
 const appsTab = () => { try { return localStorage.getItem("cc-appsTab") || "all"; } catch { return "all"; } };
-const EFFORT_OPTS = [
-  ["auto", "Auto (by task)"],
-  ["low", "Low (fast)"],
-  ["medium", "Medium"],
-  ["high", "High"],
-  ["max", "Max (deepest)"],
-];
+const PERM_LABELS = { auto: "Auto (safe actions)", acceptEdits: "Edit files only", dontAsk: "Pre-approved only", plan: "Plan only (read-only)" };
+const PERM_HINTS = {
+  auto: "Runs safe actions on its own and asks before anything risky.",
+  acceptEdits: "May create and edit files, but asks before commands, installs or the network.",
+  dontAsk: "Only tools already pre-approved in your Claude Code settings run — nothing else.",
+  plan: "Reads and plans only. No file, command or setting is changed.",
+};
+const EFFORT_LABELS = { auto: "Auto", none: "None", low: "Low", medium: "Medium", high: "High", xhigh: "X-High", max: "Max" };
+const effortOptions = () => CAP_EFFORTS.map((id) => [id, EFFORT_LABELS[id] || id]);
+const permOptions = () => CAP_PERMS.map((id) => [id, PERM_LABELS[id] || id]);
 async function switchProvider(nextProvider) {
   if (!["agy", "claude"].includes(nextProvider)) return;
   const pp = $("#providerPref");
@@ -91,8 +107,8 @@ async function switchProvider(nextProvider) {
     PROVIDER = d.provider || d.config?.agentProvider || nextProvider;
     ui.toolsProvider = PROVIDER;
     if (Array.isArray(d.models)) CONNECTED_MODELS = d.models;
-    if (pp) pp.value = PROVIDER;
-    syncModelSelect();
+    applyCapsFrom(d);
+    syncRuntimeSelects();
     if (page === "settings") render(true);
     toast(`AI provider: ${PROVIDER}`);
   } catch (err) {
@@ -100,6 +116,52 @@ async function switchProvider(nextProvider) {
     toast(err.message);
   } finally {
     if (pp) pp.disabled = false;
+  }
+}
+// Adopt the server's per-provider permission modes / effort levels when it sends them.
+function applyCapsFrom(d) {
+  const live = capsFor(PROVIDER);
+  CAP_PERMS = Array.isArray(d?.permissionModes) && d.permissionModes.length ? d.permissionModes : live.perms;
+  CAP_EFFORTS = Array.isArray(d?.effortLevels) && d.effortLevels.length ? d.effortLevels : live.efforts;
+  CAP_PROVIDER = PROVIDER;
+  PERMS = CAP_PERMS;
+}
+function updatePermTitle(sel = $("#perm")) {
+  if (!sel) return;
+  const hint = PERM_HINTS[sel.value] || "";
+  const text = hint ? `${PERM_LABELS[sel.value] || sel.value} — ${hint}` : "";
+  sel.title = text;
+  const field = $("#permField");
+  if (field) field.title = text;
+}
+// Single source of truth for the sidebar runtime controls: provider, effort, model, permission mode.
+function syncRuntimeSelects() {
+  if (CAP_PROVIDER !== PROVIDER) {
+    const caps = capsFor(PROVIDER);
+    CAP_PERMS = caps.perms;
+    CAP_EFFORTS = caps.efforts;
+    CAP_PROVIDER = PROVIDER;
+  }
+  PERMS = CAP_PERMS;
+  const pp = $("#providerPref");
+  if (pp) pp.value = PROVIDER;
+  const permSel = $("#perm");
+  if (permSel) {
+    const saved = perm();
+    const keep = CAP_PERMS.includes(saved) ? saved : "auto";
+    permSel.innerHTML = permOptions().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("");
+    permSel.value = keep;
+    if (keep !== saved) { try { localStorage.setItem("cc-perm", keep); } catch {} }
+    updatePermTitle(permSel);
+  }
+  syncModelSelect();
+  const ef = $("#effortPref");
+  if (ef) {
+    const saved = effortPref();
+    const keep = CAP_EFFORTS.includes(saved) ? saved : "auto";
+    ef.innerHTML = effortOptions().map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`).join("");
+    ef.value = keep;
+    if (keep !== saved) { try { localStorage.setItem("cc-effort", keep); } catch {} }
   }
 }
 function modelOptions() {
@@ -144,7 +206,6 @@ function runModel(a) {
   const eff = effortPref() !== "auto" ? effortPref() : a.effort;
   return label + (eff ? ` · ${eff} effort` : "");
 }
-const PERM_LABELS = { auto: "Act on its own (safe actions)", acceptEdits: "Edit files, skip anything else", dontAsk: "Only pre-approved tools", plan: "Plan only, change nothing" };
 
 const ICONS = {
   home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
@@ -291,36 +352,43 @@ function renderNav() {
       <div class="brand"><span class="logo">${ic("brief")}</span>Job Search Control</div>
       <div id="sideNav"></div>
       <div class="side-foot">
-        <span class="pill" style="justify-content:center" id="conn"></span>
-        <label>When AI runs, it may…
-          <select id="perm">${PERMS.map((m) => `<option value="${m}">${PERM_LABELS[m] || m}</option>`).join("")}</select>
-        </label>
-        <label>AI provider
-          <select id="providerPref">
-            <option value="agy">agy (Antigravity)</option>
-            <option value="claude">claude (Claude Code)</option>
-          </select>
-        </label>
-        <label title="Smart picks a fast connected model for routine steps and a high-capability model for reviews and CVs">AI model
-          <select id="modelPref">${modelOptions().map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</select>
-        </label>
-        <label title="Controls reasoning depth passed via --effort">Effort
-          <select id="effortPref">${EFFORT_OPTS.map(([id, lbl]) => `<option value="${id}">${lbl}</option>`).join("")}</select>
-        </label>
+        <div class="side-runtime">
+          <div class="side-runtime-head">
+            <span class="side-runtime-title">AI Runtime</span>
+            <span class="side-runtime-status" id="conn"></span>
+          </div>
+          <div class="side-pair">
+            <label>Provider
+              <select id="providerPref" title="Which AI CLI runs your jobs (agy = Antigravity, claude = Claude Code)">
+                <option value="agy">agy</option>
+                <option value="claude">claude</option>
+              </select>
+            </label>
+            <label>Effort
+              <select id="effortPref" title="Reasoning depth passed to the agent via --effort">${effortOptions().map(([id, lbl]) => `<option value="${esc(id)}">${esc(lbl)}</option>`).join("")}</select>
+            </label>
+          </div>
+          <label title="Smart picks a fast connected model for routine steps and a high-capability model for reviews and CVs">AI model
+            <select id="modelPref">${modelOptions().map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</select>
+          </label>
+          <label id="permField">When AI runs, it may…
+            <select id="perm">${permOptions().map(([id, lbl]) => `<option value="${esc(id)}">${esc(lbl)}</option>`).join("")}</select>
+          </label>
+        </div>
         <button class="nav" data-theme-toggle>${ic("moon")}Light / dark</button>
       </div>`;
-    const sel = $("#perm"); sel.value = perm();
-    sel.onchange = () => { try { localStorage.setItem("cc-perm", sel.value); } catch {} };
-    const pp = $("#providerPref"); pp.value = PROVIDER;
+    syncRuntimeSelects();
+    const sel = $("#perm");
+    sel.onchange = () => { try { localStorage.setItem("cc-perm", sel.value); } catch {} updatePermTitle(sel); };
+    const pp = $("#providerPref");
     pp.onchange = () => switchProvider(pp.value);
-    syncModelSelect();
     const ms = $("#modelPref");
     ms.onchange = () => { try { localStorage.setItem("cc-model", ms.value); } catch {} toast(`AI model: ${modelLabel(ms.value)}`); };
-    const ef = $("#effortPref"); ef.value = effortPref();
-    ef.onchange = () => { try { localStorage.setItem("cc-effort", ef.value); } catch {} toast(`Effort: ${EFFORT_OPTS.find((x) => x[0] === ef.value)?.[1] || ef.value}`); };
+    const ef = $("#effortPref");
+    ef.onchange = () => { try { localStorage.setItem("cc-effort", ef.value); } catch {} toast(`Effort: ${EFFORT_LABELS[ef.value] || ef.value}`); };
   }
   $("#sideNav").innerHTML = sideHtml;
-  $("#conn").innerHTML = STATE ? `<span class="dot on"></span>Connected · live` : `<span class="dot"></span>Offline`;
+  $("#conn").innerHTML = STATE ? `<span class="dot on"></span>Live` : `<span class="dot"></span>Offline`;
 }
 
 // ---------- Charts ----------
@@ -665,6 +733,78 @@ const PF_WHERE = {
   experience: "career-ops CV and ai-job-search profile, under that job",
   other: "career-ops profile notes · ai-job-search profile (Additional facts) — not your CV",
 };
+const PF_PLACEHOLDER_RE = /^\[.+\]$/;
+
+function pfEnrichCard(f, fields) {
+  return `<div class="card">
+    <div class="card-head"><h2>${f.editing ? "Edit a fact" : "Add to your profile"}</h2>${f.editing ? `<button class="btn sm ghost" data-pfcancel>Cancel edit</button>` : ""}</div>
+    <p class="sub">Saved to ${PF_WHERE[f.type]}</p>
+    ${f.editing ? "" : `<div class="pf-types">${PF_TYPES.map(([t, icn, label]) => `<button data-pftype="${t}" class="${f.type === t ? "on" : ""}">${ic(icn)}${label}</button>`).join("")}</div>`}
+    <div class="pf-grid">${fields}</div>
+    <div class="err-text" id="pfErr" style="margin-top:8px"></div>
+    <div class="pf-actions"><button class="btn primary" id="pfSave">${ic(f.editing ? "check" : "plus")}${f.editing ? "Save changes" : "Save to both tools"}</button></div>
+    <p class="small muted" style="margin:10px 0 0">Only add things that are true — both tools use this as evidence in CVs and applications.</p>
+  </div>`;
+}
+
+function pfGapsCard(gaps, f) {
+  const placeholders = [...new Set(gaps.filter((g) => PF_PLACEHOLDER_RE.test(g.s)).map((g) => g.s))];
+  const real = gaps.filter((g) => !PF_PLACEHOLDER_RE.test(g.s));
+  const picked = f.gapsPicked.filter((s) => !PF_PLACEHOLDER_RE.test(s));
+  const placeholderNote = placeholders.length
+    ? `<details class="pf-note"><summary>Template placeholders from ai-job-search (finish onboarding in ai-job-search to replace)</summary>
+        <div class="chipset" style="margin-top:8px">${placeholders.map((s) => `<span class="chip is-static">${esc(s)}</span>`).join("")}</div></details>`
+    : "";
+  if (!real.length) {
+    return `<div class="card">
+      <div class="card-head"><h2>Skills only one tool knows</h2><span class="tag ok">In sync</span></div>
+      <p class="sub" style="margin:0">Every real skill in one tool's profile is also in the other's, so both can use it.</p>
+      ${placeholderNote}
+    </div>`;
+  }
+  return `<div class="card">
+    <div class="card-head"><h2>Skills only one tool knows</h2><span class="small muted">${real.length} gap${real.length === 1 ? "" : "s"}</span></div>
+    <p class="sub">In one tool's profile but not the other's, so that tool can't use them. Pick the ones that are true and add them to both.</p>
+    ${[["ai-job-search", "career-ops"], ["career-ops", "ai-job-search"]].map(([from, to]) => {
+      const list = real.filter((g) => g.from === from);
+      return list.length ? `<div class="fact-group-label">In ${from} · missing from ${to}</div><div class="chipset" style="margin-top:8px">${list.map((g) => `<span class="chip ${f.gapsPicked.includes(g.s) ? "on" : ""}" data-gap="${esc(g.s)}">${f.gapsPicked.includes(g.s) ? "✓ " : ""}${esc(g.s)}</span>`).join("")}</div>` : "";
+    }).join("")}
+    <div class="pf-actions"><button class="btn primary sm" id="pfGapAdd" ${picked.length ? "" : "disabled"}>${ic("plus")}${picked.length ? `Add ${picked.length} to both tools` : "Add to both tools"}</button><button class="btn sm ghost" data-gapall>Select all</button></div>
+    ${placeholderNote}
+  </div>`;
+}
+
+function pfFactsCard(P, groups) {
+  return `<div class="card">
+    <div class="card-head"><h2>Added in this app</h2><span class="small muted">${P.facts.length} item${P.facts.length === 1 ? "" : "s"}</span></div>
+    ${groups.length ? groups.map(([t, icn, label, items]) => `<div class="fact-group-label">${label}${items.length > 1 ? "s" : ""}</div>${items.map((x) => `
+      <div class="fact"><span class="ic">${ic(icn)}</span><div class="txt">
+        <b>${esc(x.type === "experience" ? x.employer : x.title)}</b>${x.date ? ` <span class="muted">· ${esc(x.date)}</span>` : ""}
+        ${x.detail ? `<div class="d">${esc(x.detail)}</div>` : ""}${x.tools ? `<div class="d">Tools: ${esc(x.tools)}</div>` : ""}
+        <div class="m">Added ${ago(x.addedAt)}${x.source ? ` from a chat (${x.source.jobId ? `<span data-open="${esc(x.source.jobId)}" style="color:var(--accent-ink);cursor:pointer;text-decoration:underline">${esc(x.source.label)}</span>` : esc(x.source.label)})` : ""}${x.updatedAt ? ` · edited ${ago(x.updatedAt)}` : ""}</div></div>
+        <button type="button" class="btn sm ghost icon-btn" data-pfedit="${x.id}" title="Edit" aria-label="Edit ${esc(x.title || "fact")}">${ic("edit")}</button><button type="button" class="btn sm ghost danger icon-btn" data-pfdel="${x.id}" title="Remove from both tools" aria-label="Remove ${esc(x.title || "fact")}">${ic("trash")}</button></div>`).join("")}`).join("")
+    : `<div class="empty"><div class="ic">${ic("user")}</div><h3>Nothing added yet</h3>Use the form to add a skill, project, certification or achievement.</div>`}
+  </div>`;
+}
+
+function pfTodayCard(P, f, compact) {
+  return `<div class="card">
+    <div class="card-head"><h2>Your profile today</h2><div class="seg" role="group" aria-label="Which profile to show">${[["aio", "ai-job-search profile"], ["ops", "career-ops CV"]].map(([k, l]) => `<button type="button" data-pfview="${k}" class="${f.view === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <p class="sub">What the tool has on file right now, as you set it up (read-only). Additions above are written alongside this, never over it.</p>
+    <div class="profile-view${compact ? " is-compact" : ""}">${md(P.current[f.view] || "_Not found._")}</div>
+  </div>`;
+}
+
+function pfSyncCard(fileRows) {
+  const ready = fileRows.filter((x) => x.exists).length;
+  return `<div class="card">
+    <div class="card-head"><h2>Where it's saved</h2><span class="small muted">${ready}/${fileRows.length} ready</span></div>
+    <p class="sub">The real files both tools read. A backup is taken before every change.</p>
+    ${fileRows.map((x) => `<div class="sync-row"><span class="tag ${x.exists ? "ok" : "failed"}">${x.exists ? "✓" : "missing"}</span><span><b>${esc(x.tool)}</b> · ${esc(x.label)}</span></div>`).join("")}
+    <p class="small muted" style="margin:10px 0 0">Backups live in <code>control-center/profile/backups</code>.</p>
+  </div>`;
+}
+
 function renderProfile() {
   if (!PROFILE) {
     if (profileError) return `<div class="card empty"><h3>Couldn't load your profile</h3><p class="small muted">${esc(profileError)}</p><button class="btn sm" data-retry="profile">Retry</button></div>`;
@@ -680,120 +820,119 @@ function renderProfile() {
   const gaps = [...P.gaps.onlyAio.map((x) => ({ s: x, from: "ai-job-search" })), ...P.gaps.onlyOps.map((x) => ({ s: x, from: "career-ops" }))];
   const groups = PF_TYPES.map(([t, icn, label]) => [t, icn, label, P.facts.filter((x) => x.type === t)]).filter((g) => g[3].length);
   const fileRows = Object.values(P.files);
-  const showResume = ptab === "all" || ptab === "resume";
-  const showBestCv = ptab === "all" || ptab === "bestcv";
-  const showFacts = ptab === "all" || ptab === "facts";
+  const readyCount = fileRows.filter((x) => x.exists).length;
+
+  const activeRs = BASE_RESUME?.active || null;
+  const cv = BESTCV || {};
+  const cvBuilding = cv.running || running().some((j) => j.actionId === "aio-best-cv");
+  const cvStatus = cvBuilding ? "Building…" : !cv.exists ? "Not built yet" : cv.stale ? "Out of date" : "Up to date";
+  const cvHint = !cv.exists ? "Build it in one AI step"
+    : `${cv.pages ? `${cv.pages} page${cv.pages > 1 ? "s" : ""}` : "Built"}${cv.lastCost != null ? ` · $${cv.lastCost.toFixed(2)}` : ""}${cv.stale ? " · profile changed since" : ""}`;
+  const gapCount = gaps.filter((g) => !PF_PLACEHOLDER_RE.test(g.s)).length;
+  const kpis = `<div class="grid g4 pf-kpis">
+    ${stat("file", "Base Resume", activeRs ? `<span title="${esc(activeRs.filename)}">${esc(activeRs.filename)}</span>` : "Not uploaded", activeRs ? `${fmtBytes(activeRs.size_bytes)} · uploaded ${ago(activeRs.created_at)}` : "Upload a PDF, DOCX or Markdown file")}
+    ${stat("brief", "Best 2-Page CV", cvStatus, cvHint)}
+    ${stat("user", "Profile Facts", `${P.facts.length} saved`, "Across career-ops & ai-job-search")}
+    ${stat("check", "Sync Health", `${readyCount}/${fileRows.length} files ready`, gapCount ? `${gapCount} skill${gapCount === 1 ? "" : "s"} in one tool only` : "In sync")}
+  </div>`;
+
   const pTabs = [
     ["all", "All sections"],
     ["resume", "Base Resume & ATS"],
     ["bestcv", "Best 2-Page CV"],
     ["facts", "Profile Facts & Sync"],
   ];
+  const body = ptab === "resume" ? `<section>${baseResumeCard()}</section>`
+    : ptab === "bestcv" ? `<section>${bestCvCard({ expanded: true })}</section>`
+    : ptab === "facts" ? `<section class="pf-equal" style="margin-top:0">${pfEnrichCard(f, fields)}${pfFactsCard(P, groups)}</section>
+      ${gapCount ? `<section>${pfGapsCard(gaps, f)}</section>` : ""}
+      <section class="pf-equal">${pfTodayCard(P, f, true)}${pfSyncCard(fileRows)}</section>`
+    : `<div class="pf-studio">
+        ${baseResumeCard({ compact: true })}
+        ${bestCvCard()}
+      </div>
+      ${gapCount ? `<section>${pfGapsCard(gaps, f)}</section>` : ""}
+      <section class="pf-equal">
+        ${pfEnrichCard(f, fields)}
+        ${pfFactsCard(P, groups)}
+      </section>`;
   return `
-  <div class="topbar"><div><h1>My profile &amp; CV</h1><p class="lead">One profile for both tools. Anything you add here — or tell ${agentName()} in a dashboard chat — is saved in this app and written into <b>career-ops</b> and <b>ai-job-search</b>, so both use it when scoring jobs and writing CVs.</p></div></div>
+  <div class="topbar"><div><h1>My profile &amp; CV</h1><p class="lead">One profile for both tools. Anything you add here — or tell ${agentName()} in a chat — is saved in this app and written into <b>career-ops</b> and <b>ai-job-search</b>, so both use it when scoring jobs and writing CVs.</p></div></div>
 
   <div class="subtabs" role="tablist" aria-label="Profile sections">
     ${pTabs.map(([id, label]) => `<button type="button" role="tab" aria-selected="${ptab === id}" class="${ptab === id ? "on" : ""}" data-profile-tab="${id}">${label}</button>`).join("")}
   </div>
 
-  ${showResume ? baseResumeCard() : ""}
+  ${ptab === "all" || ptab === "facts" ? kpis : ""}
 
-  ${showBestCv ? bestCvCard() : ""}
-
-  ${showFacts ? `<div class="grid g2" style="align-items:start;margin-top:16px">
-    <div class="card">
-      <div class="card-head"><h2>${f.editing ? "Edit" : "Add to your profile"}</h2>${f.editing ? `<button class="btn sm ghost" data-pfcancel>Cancel edit</button>` : ""}</div>
-      <p class="sub">Saved to: ${PF_WHERE[f.type]}</p>
-      ${f.editing ? "" : `<div class="pf-types">${PF_TYPES.map(([t, icn, label]) => `<button data-pftype="${t}" class="${f.type === t ? "on" : ""}">${ic(icn)}${label}</button>`).join("")}</div>`}
-      <div class="pf-grid">${fields}</div>
-      <div class="err-text" id="pfErr" style="margin-top:8px"></div>
-      <div class="pf-actions"><button class="btn primary" id="pfSave">${ic(f.editing ? "check" : "plus")}${f.editing ? "Save changes" : "Save to both tools"}</button><span class="small muted">Only add things that are true — both tools use this as evidence in CVs and applications.</span></div>
-    </div>
-
-    <div class="grid">
-      ${gaps.length ? `<div class="card"><div class="card-head"><h2>Skills only one tool knows</h2></div>
-        <p class="sub">These are in one tool's profile but not the other's, so that tool can't use them. Pick the ones that are true and add them to both.</p>
-        ${[["ai-job-search", "career-ops"], ["career-ops", "ai-job-search"]].map(([from, to]) => { const list = gaps.filter((g) => g.from === from); return list.length ? `<div class="small muted" style="margin:8px 0 6px">In ${from}, missing from ${to}</div><div class="chipset">${list.map((g) => `<span class="chip ${f.gapsPicked.includes(g.s) ? "on" : ""}" data-gap="${esc(g.s)}">${f.gapsPicked.includes(g.s) ? "✓ " : ""}${esc(g.s)}</span>`).join("")}</div>` : ""; }).join("")}
-        <div class="pf-actions"><button class="btn primary sm" id="pfGapAdd" ${f.gapsPicked.length ? "" : "disabled"}>${ic("plus")}Add ${f.gapsPicked.length || ""} to both tools</button><button class="btn sm ghost" data-gapall>Select all</button></div></div>`
-        : `<div class="card"><div class="card-head"><h2>Both tools are in sync</h2></div><p class="sub" style="margin:0">Every skill in one tool's profile is also in the other's.</p></div>`}
-      <div class="card"><div class="card-head"><h2>Where it's saved</h2></div>
-        ${fileRows.map((x) => `<div class="sync-row"><span class="tag ${x.exists ? "ok" : "failed"}">${x.exists ? "✓" : "missing"}</span><span><b>${esc(x.tool)}</b> · ${esc(x.label)}</span></div>`).join("")}
-        <p class="small muted" style="margin:8px 0 0">A backup of each file is taken before every change (control-center/profile/backups).</p></div>
-    </div>
-  </div>
-
-  <div class="section-title"><h2>Added in this app</h2><span class="small muted">${P.facts.length} item${P.facts.length === 1 ? "" : "s"}</span></div>
-  <div class="card">${groups.length ? groups.map(([t, icn, label, items]) => `<div class="small muted" style="margin:6px 0 2px;font-weight:600">${label}${items.length > 1 ? "s" : ""}</div>${items.map((x) => `
-      <div class="fact"><span class="ic">${ic(icn)}</span><div class="txt">
-        <b>${esc(x.type === "experience" ? x.employer : x.title)}</b>${x.date ? ` <span class="muted">· ${esc(x.date)}</span>` : ""}
-        ${x.detail ? `<div class="d">${esc(x.detail)}</div>` : ""}${x.tools ? `<div class="d">Tools: ${esc(x.tools)}</div>` : ""}
-        <div class="m">Added ${ago(x.addedAt)}${x.source ? ` from a chat (${x.source.jobId ? `<span data-open="${esc(x.source.jobId)}" style="color:var(--accent-ink);cursor:pointer;text-decoration:underline">${esc(x.source.label)}</span>` : esc(x.source.label)})` : ""}${x.updatedAt ? ` · edited ${ago(x.updatedAt)}` : ""}</div></div>
-        <button type="button" class="btn sm ghost icon-btn" data-pfedit="${x.id}" title="Edit" aria-label="Edit ${esc(x.title || "fact")}">${ic("edit")}</button><button type="button" class="btn sm ghost danger icon-btn" data-pfdel="${x.id}" title="Remove from both tools" aria-label="Remove ${esc(x.title || "fact")}">${ic("trash")}</button></div>`).join("")}`).join("")
-    : `<div class="empty"><div class="ic">${ic("user")}</div><h3>Nothing added yet</h3>Use the form above to add a skill, project, certification or achievement.</div>`}</div>
-
-  <div class="section-title"><h2>Your profile today</h2><div class="seg">${[["aio", "ai-job-search profile"], ["ops", "career-ops CV"]].map(([k, l]) => `<button data-pfview="${k}" class="${f.view === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
-  <div class="card"><p class="sub">What the tool has on file right now, as you set it up (read-only). Additions above are written alongside this, never over it.</p>
-    <div class="profile-view">${md(P.current[f.view] || "_Not found._")}</div></div>` : ""}`;
+  ${body}`;
 }
 
-function baseResumeCard() {
+function baseResumeCard(opts = {}) {
+  const compact = !!opts.compact;
   if (!BASE_RESUME) {
     if (baseResumeError) {
-      return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2><button class="btn sm" data-retry="baseresume">Retry</button></div><p class="small muted">${esc(baseResumeError)}</p></div>`;
+      return `<div class="card"><div class="card-head"><h2>Base Resume</h2><button class="btn sm" data-retry="baseresume">Retry</button></div><p class="small muted">${esc(baseResumeError)}</p></div>`;
     }
     loadBaseResume();
-    return `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2><span class="small muted">Loading…</span></div></div>`;
+    return `<div class="card"><div class="card-head"><h2>Base Resume</h2><span class="small muted">Loading…</span></div></div>`;
   }
   const active = BASE_RESUME.active || null;
   const prev = (BASE_RESUME.history || []).filter((x) => !active || x.id !== active.id);
   const fileUrl = (id, dl) => `/api/base-resume/file?id=${encodeURIComponent(id)}&token=${TOKEN}${dl ? "&download=1" : ""}`;
   const previewText = active?.extracted_text || "";
-  return `<div class="card" style="margin-bottom:16px">
-    <div class="card-head"><h2>Base Resume (Git-Ignored Local Storage)</h2>${active ? `<span class="tag ok">Active</span>` : `<span class="tag stopped">Not uploaded</span>`}</div>
-    <p class="sub">Stored locally inside <code>local-data/base-resume/</code> (explicitly <code>.gitignore</code>d so personal resumes are never committed). Agents and per-job applications can pull directly from this base resume.</p>
-    ${active ? `<div style="padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2);margin-bottom:12px">
-      <div class="row" style="justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-        <div style="min-width:0;flex:1">
-          <div><b>${esc(active.filename)}</b> <span class="small muted">· ${fmtBytes(active.size_bytes)} · uploaded ${ago(active.created_at)}</span></div>
+  return `<div class="card">
+    <div class="card-head"><h2>Base Resume</h2>${active ? `<span class="tag ok">Active</span>` : `<span class="tag stopped">Empty</span>`}</div>
+    <p class="sub">Stored locally in <code>local-data/base-resume/</code> — git-ignored, so a personal resume is never committed. Both tools pull from this file.</p>
+    <div class="resume-active-box">
+      ${active ? `<div class="resume-file-head">
+        <div class="resume-file-txt">
+          <div class="resume-file-name">${ic("file")}<b>${esc(active.filename)}</b></div>
+          <div class="small muted">${fmtBytes(active.size_bytes)} · uploaded ${ago(active.created_at)}</div>
           <div class="mono-path" title="${esc(active.created_at || "")}">${esc(active.stored_path || "")}</div>
         </div>
-        <div class="row" style="gap:6px;flex-wrap:wrap">
+        <div class="resume-file-acts">
           <a class="btn sm primary" href="${fileUrl(active.id, true)}" download>${ic("file")}Download</a>
           <a class="btn sm" href="${fileUrl(active.id, false)}" target="_blank" rel="noopener">${ic("eye")}View</a>
         </div>
       </div>
-      ${previewText ? `<details style="margin-top:10px"><summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Extracted text preview (${fmt(previewText.length)} chars)</summary><pre class="text-preview">${esc(previewText.slice(0, 5000))}${previewText.length > 5000 ? "\n…" : ""}</pre></details>` : `<p class="small muted" style="margin:8px 0 0">No text preview extracted for this file.</p>`}
-    </div>` : ""}
-    <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-      <input type="file" id="baseResFile" accept=".pdf,.docx,.md,.txt,.tex" style="font-size:13px;max-width:100%">
-      <button class="btn primary sm" id="baseResUploadBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("plus")}${baseResumeSaving ? "Uploading…" : "Upload base resume"}</button>
-      <label class="small" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="baseResSeedOps" ${ui.baseRes.seedOpsCv ? "checked" : ""}> Seed <code>career-ops/cv.md</code> if missing</label>
+      ${previewText
+        ? `<details class="pf-disclosure"><summary>Extracted text preview (${fmt(previewText.length)} chars)</summary><pre class="text-preview">${esc(previewText.slice(0, 5000))}${previewText.length > 5000 ? "\n…" : ""}</pre></details>`
+        : `<p class="small muted" style="margin:0">No text preview extracted for this file.</p>`}`
+      : `<div><b>No base resume yet</b><div class="small muted">Upload a PDF or DOCX below, or paste your resume text. Both tools use it to score jobs and write CVs.</div></div>`}
     </div>
-    <div class="pf-actions" style="margin-top:10px;align-items:center">
+    <div class="resume-upload-box">
+      <div class="small muted" style="font-weight:550">Upload a new version</div>
+      <input type="file" id="baseResFile" accept=".pdf,.docx,.md,.txt,.tex" aria-label="Choose a resume file">
+      <div class="up-row">
+        <button class="btn primary sm" id="baseResUploadBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("plus")}${baseResumeSaving ? "Uploading…" : "Upload base resume"}</button>
+        <label class="pf-check"><input type="checkbox" id="baseResSeedOps" ${ui.baseRes.seedOpsCv ? "checked" : ""}> Seed <code>career-ops/cv.md</code> if missing</label>
+      </div>
+    </div>
+    <div class="pf-actions">
       <a class="btn sm" href="/api/json-resume?token=${TOKEN}&download=1" download title="Download this resume plus everything in facts.json as JSON Resume v1">${ic("file")}Export JSON Resume</a>
       <button class="btn sm" id="baseResAtsBtn" ${atsChecking ? "disabled" : ""}>${ic("shield")}${atsChecking ? "Checking…" : "Run ATS Check"}</button>
-      <span class="small muted">JSON Resume v1 · checks the PDF's extracted text</span>
     </div>
     ${atsPanel()}
-    <details style="margin-top:12px" ${!active ? "open" : ""}>
-      <summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Or paste resume text</summary>
-      <div class="pf-grid" style="margin-top:10px">
+    <details class="pf-disclosure pf-box" ${!active ? "open" : ""}>
+      <summary>Or paste resume text</summary>
+      <div class="pf-grid">
         <label class="field">Filename
           <input id="baseResTextName" value="${esc(ui.baseRes.filename)}" placeholder="base-resume.md" autocomplete="off">
         </label>
         <label class="field full">Resume text (Markdown, LaTeX, or plain text)
-          <textarea id="baseResText" rows="5" placeholder="Paste your base resume text here…">${esc(ui.baseRes.text)}</textarea>
+          <textarea id="baseResText" rows="${compact ? 4 : 5}" placeholder="Paste your base resume text here…">${esc(ui.baseRes.text)}</textarea>
         </label>
       </div>
-      <div class="pf-actions" style="margin-top:10px">
+      <div class="pf-actions">
         <button class="btn sm primary" id="baseResTextBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("check")}${baseResumeSaving ? "Saving…" : "Save pasted resume"}</button>
       </div>
     </details>
-    ${prev.length ? `<details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">Previous base resume versions (${prev.length})</summary>
-      <div style="margin-top:8px;display:grid;gap:6px">
-        ${prev.map((v) => `<div class="row" style="justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--grid);border-radius:8px;flex-wrap:wrap">
+    ${prev.length ? `<details class="pf-disclosure"><summary>Previous versions (${prev.length})</summary>
+      <div style="display:grid;gap:6px">
+        ${prev.map((v) => `<div class="sync-row" style="justify-content:space-between;flex-wrap:wrap">
           <div style="min-width:0"><b>${esc(v.filename)}</b> <span class="small muted">· ${fmtBytes(v.size_bytes)} · ${ago(v.created_at)}</span><div class="mono-path">${esc(v.stored_path || "")}</div></div>
-          <div class="row" style="gap:6px"><a class="btn sm" href="${fileUrl(v.id, false)}" target="_blank" rel="noopener">View</a><a class="btn sm" href="${fileUrl(v.id, true)}" download>Download</a></div>
+          <div class="resume-file-acts"><a class="btn sm" href="${fileUrl(v.id, false)}" target="_blank" rel="noopener">View</a><a class="btn sm" href="${fileUrl(v.id, true)}" download>Download</a></div>
         </div>`).join("")}
       </div>
     </details>` : ""}
@@ -802,29 +941,29 @@ function baseResumeCard() {
 
 function atsPanel() {
   if (atsChecking) {
-    return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)"><span class="tag running">Checking…</span> <span class="small muted">Extracting text with pdftotext and checking sections, contact details and length.</span></div>`;
+    return `<div class="pf-panel"><div class="pf-panel-head"><span class="tag running">Checking…</span></div><p class="small muted" style="margin:8px 0 0">Extracting text with pdftotext and checking sections, contact details and length.</p></div>`;
   }
   if (atsError) {
-    return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)"><span class="tag failed">Error</span> <span class="small">${esc(atsError)}</span></div>`;
+    return `<div class="pf-panel"><div class="pf-panel-head"><span class="tag failed">Error</span></div><p class="small" style="margin:8px 0 0">${esc(atsError)}</p></div>`;
   }
   if (!ATS_CHECK) return "";
   const a = ATS_CHECK;
   const found = Array.isArray(a.sectionsFound) ? a.sectionsFound : [];
   const warnings = Array.isArray(a.warnings) ? a.warnings : [];
-  const metric = (label, value) => `<div><div class="small muted">${label}</div><div><b>${value}</b></div></div>`;
-  return `<div style="margin-top:12px;padding:12px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2)">
-    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+  const metric = (label, value) => `<div><div class="k">${label}</div><div class="v">${value}</div></div>`;
+  return `<div class="pf-panel">
+    <div class="pf-panel-head">
       <div><b>ATS readability check</b><div class="small muted">Text-based PDF parse used by applicant tracking systems.</div></div>
       <span class="tag ${a.ok ? "ok" : "failed"}">${a.ok ? "Text extracted" : "No text extracted"}</span>
     </div>
-    <div class="row" style="gap:18px;flex-wrap:wrap;margin:12px 0">
+    <div class="pf-metrics">
       ${metric("Words", fmt(a.wordCount ?? 0))}
       ${metric("Pages", fmt(a.pageCount ?? 0))}
       ${metric("Sections", fmt(found.length))}
       ${metric("Email", a.emailFound ? "Found" : "Missing")}
       ${metric("Phone", a.phoneFound ? "Found" : "Missing")}
     </div>
-    ${found.length ? `<div class="small muted" style="margin-bottom:4px">Sections detected</div><div class="chipset">${found.map((s) => `<span class="chip on">✓ ${esc(s)}</span>`).join("")}</div>` : `<p class="small muted" style="margin:0">No standard section headings detected.</p>`}
+    ${found.length ? `<div class="small muted">Sections detected</div><div class="chipset" style="margin-top:6px">${found.map((s) => `<span class="chip on">✓ ${esc(s)}</span>`).join("")}</div>` : `<p class="small muted" style="margin:0">No standard section headings detected.</p>`}
     ${warnings.length ? `<div style="margin-top:10px"><div class="small muted" style="margin-bottom:4px">Warnings (${warnings.length})</div>${warnings.map((w) => `<div class="small" style="margin:3px 0">• ${esc(w)}</div>`).join("")}</div>` : `<p class="small" style="margin:10px 0 0;color:var(--good-ink)">No issues found — this resume is easy for an ATS to parse.</p>`}
   </div>`;
 }
@@ -900,23 +1039,25 @@ async function runAtsCheck() {
   }
 }
 
-function bestCvCard() {
+function bestCvCard(opts = {}) {
+  const expanded = !!opts.expanded;
   const c = BESTCV || {};
   const building = c.running || running().some((j) => j.actionId === "aio-best-cv");
   const tag = building ? `<span class="tag running">Building…</span>` : !c.exists ? `<span class="tag stopped">Not built yet</span>`
     : c.stale ? `<span class="tag waiting">Out of date</span>` : `<span class="tag ok">Up to date</span>`;
   const file = (dl) => `/api/best-cv/file?token=${TOKEN}${dl ? "&download=1" : ""}&v=${c.builtAt || 0}`;
   return `<div class="card">
-    <div class="card-head"><h2>Your best CV</h2>${tag}</div>
-    <p class="sub">A general 2-page CV built by ai-job-search from your current profile — including everything you add on this page.
-      ${c.exists ? `Built ${ago(c.builtAt)}${c.pages ? ` · ${c.pages} page${c.pages > 1 ? "s" : ""}` : ""}.${c.stale ? " Your profile changed since — update it to include the latest." : ""}` : ""}</p>
+    <div class="card-head"><h2>Best 2-Page CV</h2>${tag}</div>
+    <p class="sub">${c.exists
+      ? `A general 2-page CV ai-job-search built from your profile ${ago(c.builtAt)}${c.pages ? ` · ${c.pages} page${c.pages > 1 ? "s" : ""}` : ""}.${c.stale ? " Your profile changed since — update it to include the latest." : ""}`
+      : "A general 2-page CV ai-job-search builds from your current profile — including everything you add on this page."}</p>
     <div class="pf-actions" style="margin-top:0">
-      ${c.exists ? `<a class="btn primary" href="${file(true)}" download>${ic("file")}Download PDF</a><a class="btn" href="${file(false)}" target="_blank" rel="noopener">Open in a new tab</a>` : ""}
+      ${c.exists ? `<a class="btn primary" href="${file(true)}" download>${ic("file")}Download PDF</a><a class="btn" href="${file(false)}" target="_blank" rel="noopener">${ic("eye")}Open</a>` : ""}
       <button class="btn ${c.exists ? "" : "ai"}" data-run="aio-best-cv">${building ? `<span class="dot busy"></span>Building — watch` : `${ic("spark")}${c.exists ? "Update my CV" : "Build my best CV"}`}</button>
     </div>
-    <p class="small muted" style="margin:10px 0 0">Building uses one AI step — about <b>$0.25</b> on Opus or <b>$0.12</b> on Sonnet (a fix-up, if a check fails, adds a few cents) (your “AI model” setting)${c.lastCost != null ? `; your last build cost <b>$${c.lastCost.toFixed(2)}</b>` : ""}. Compiling, checking and downloading are free.</p>
-    ${c.exists ? `<details style="margin-top:12px"><summary class="small" style="cursor:pointer;color:var(--accent-ink);font-weight:550">Preview</summary>
-      <iframe src="${file(false)}" title="CV preview" style="width:100%;height:720px;border:1px solid var(--grid);border-radius:10px;margin-top:10px;background:#fff"></iframe></details>` : ""}
+    <p class="small muted" style="margin:10px 0 0">Building uses one AI step — about <b>$0.25</b> on Opus or <b>$0.12</b> on Sonnet (a fix-up, if a check fails, adds a few cents)${c.lastCost != null ? `; your last build cost <b>$${c.lastCost.toFixed(2)}</b>` : ""}. Compiling, checking and downloading are free.</p>
+    ${c.exists ? `<details class="pf-disclosure"><summary>Preview</summary>
+      <iframe src="${file(false)}" title="CV preview" style="width:100%;height:${expanded ? 720 : 520}px;border:1px solid var(--hairline);border-radius:var(--r-6);background:#fff"></iframe></details>` : ""}
   </div>`;
 }
 
@@ -1752,10 +1893,9 @@ async function saveToolsEnvConfig() {
       PROVIDER = d.provider;
       const pp = $("#providerPref"); if (pp) pp.value = PROVIDER;
     }
-    if (Array.isArray(d.models)) {
-      CONNECTED_MODELS = d.models;
-      syncModelSelect();
-    }
+    if (Array.isArray(d.models)) CONNECTED_MODELS = d.models;
+    applyCapsFrom(d);
+    syncRuntimeSelects();
     ui.toolsUsajobsKey = "";
     ui.toolsFreehireToken = "";
     toast("Saved scraper & agent config to .env");
@@ -2089,7 +2229,7 @@ function openDialog(a, presetUrl) {
     "aio-apply-ai": ["Claude checks how well the job fits you.", "It asks you a few questions about your experience — answer them right here in the side panel.", "Say <b>yes</b> and it writes the tailored CV and cover letter, then adds the job to your tracker. Next, use <b>Fill form</b>."],
     "ops-fill-form": ["A browser window opens on the job's application form.", "The agent fills it in from your career-ops CV and profile, and asks you here about anything it doesn't know.", "When it says the form is ready, check it in the browser and press <b>Submit</b> yourself. Then click <b>Finish</b>."],
     "ops-auto-apply": ["Opt-in auto-apply for a job you have verified.", "The agent fills the application form from your career-ops CV and profile and submits it automatically, stopping only for logins, CAPTCHAs, or missing required answers."],
-    "aio-best-cv": ["The dashboard gathers your ai-job-search profile (including what you added on My profile), the master CV and the CV rules.", "Claude writes your strongest general 2-page CV in <b>one step</b> (or updates the current one). The dashboard compiles it and checks it's exactly 2 pages and readable by application software — free. Only a failed check costs a short extra step.", "Download it from <b>My profile → Your best CV</b>. About $0.25 on Opus, $0.12 on Sonnet. A failed build never replaces your last good CV."],
+    "aio-best-cv": ["The dashboard gathers your ai-job-search profile (including what you added on My profile), the master CV and the CV rules.", "Claude writes your strongest general 2-page CV in <b>one step</b> (or updates the current one). The dashboard compiles it and checks it's exactly 2 pages and readable by application software — free. Only a failed check costs a short extra step.", "Download it from <b>My profile → Best 2-Page CV</b>. About $0.25 on Opus, $0.12 on Sonnet. A failed build never replaces your last good CV."],
     "aio-fill-form": ["A browser window opens on the job's application form.", "Claude fills it in with your tailored CV, cover letter and drafted answers, and asks you here about anything it doesn't know.", "When it says the form is ready, check it in the browser and press <b>Submit</b> yourself. Then click <b>Finish</b>."],
   }[a.id];
   const chatNote = steps ? `<details class="note" open><summary>What happens when I press Start?</summary><ol>${steps.map((x) => `<li>${x}</li>`).join("")}</ol></details>`
@@ -2326,7 +2466,7 @@ document.addEventListener("click", (e) => {
   else if (d.pfedit) { const x = PROFILE.facts.find((y) => y.id === d.pfedit); if (x) { Object.assign(ui.pf, { type: x.type, title: x.title || "", detail: x.detail || "", employer: x.employer || "", date: x.date || "", tools: x.tools || "", editing: x.id }); render(true); scrollTo({ top: 0, behavior: "smooth" }); } }
   else if (d.pfdel) { const x = PROFILE.facts.find((y) => y.id === d.pfdel); if (x && confirm(`Remove “${x.title || x.detail}” from both tools? Only what this app added is removed.`)) profileCall("remove", { id: x.id }).then(() => toast("Removed from both tools")).catch((e) => toast(e.message)); }
   else if (d.gap) { const p = ui.pf.gapsPicked; const i = p.indexOf(d.gap); i < 0 ? p.push(d.gap) : p.splice(i, 1); render(true); }
-  else if ("gapall" in d) { ui.pf.gapsPicked = [...PROFILE.gaps.onlyAio, ...PROFILE.gaps.onlyOps]; render(true); }
+  else if ("gapall" in d) { ui.pf.gapsPicked = [...PROFILE.gaps.onlyAio, ...PROFILE.gaps.onlyOps].filter((s) => !PF_PLACEHOLDER_RE.test(s)); render(true); }
   else if (d.appsshow) { ui.appsShow = d.appsshow; render(true); }
   else if (d.report) openReport(d.report, d.title);
   else if (d.aioshow) { ui.aioShow = d.aioshow; render(true); }
@@ -2487,7 +2627,7 @@ document.addEventListener("click", (e) => {
     });
   }
   if (e.target.closest("#pfGapAdd")) {
-    const picked = [...ui.pf.gapsPicked];
+    const picked = ui.pf.gapsPicked.filter((s) => !PF_PLACEHOLDER_RE.test(s));
     profileCall("add", { facts: picked.map((t) => ({ type: "skill", title: t })) }).then(() => { ui.pf.gapsPicked = []; toast(`Added ${picked.length} skill(s) to both tools`); render(true); }).catch((er) => toast(er.message));
   }
 });
@@ -2542,12 +2682,10 @@ async function refresh(eager = false) {
     const r = await fetch("/api/actions", { headers: H });
     const d = await r.json();
     ACTIONS = d.actions;
-    PERMS = d.permissionModes;
     PROVIDER = d.provider || PROVIDER;
     CONNECTED_MODELS = Array.isArray(d.models) ? d.models : [];
-    const pp = $("#providerPref"); if (pp) pp.value = PROVIDER;
-    const ef = $("#effortPref"); if (ef) ef.value = effortPref();
-    syncModelSelect();
+    applyCapsFrom(d);
+    syncRuntimeSelects();
   } catch {}
   loadProviders();
   loadFirecrawl();

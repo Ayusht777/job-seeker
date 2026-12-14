@@ -563,8 +563,52 @@ aside {
 .side-foot select {
   width: 100%;
   min-width: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 400;
+  padding: 5px 7px;
+  text-overflow: ellipsis;
+}
+
+/* AI runtime panel ------------------------------------------------------ */
+.side-runtime {
+  background: var(--elevated);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  padding: 9px;
+  display: grid;
+  gap: 7px;
+}
+
+.side-runtime-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--hairline-soft);
+}
+
+.side-runtime-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mute);
+}
+
+.side-runtime-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--body);
+}
+
+.side-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
 }
 
 .mobile-nav {
@@ -713,6 +757,12 @@ h3 {
   align-items: baseline;
   gap: 12px;
   margin-bottom: 4px;
+}
+
+/* A segmented control in a card head lines up with the title, not its
+   baseline. */
+.card-head > .seg {
+  align-self: center;
 }
 
 .card .sub {
@@ -1694,12 +1744,13 @@ th {
   border: 1px solid var(--hairline);
   background: var(--elevated);
   border-radius: var(--r-6);
-  padding: 7px 12px;
+  padding: 6px 11px;
   cursor: pointer;
   font-weight: 500;
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.3;
   display: inline-flex;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   color: var(--body);
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
@@ -1707,13 +1758,20 @@ th {
 
 .pf-types button:hover {
   border-color: var(--hairline-strong);
+  background: var(--subtle);
   color: var(--ink);
+}
+
+.pf-types button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .pf-types button.on {
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   color: var(--accent-ink);
+  font-weight: 600;
 }
 
 .pf-grid {
@@ -1799,12 +1857,13 @@ th {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 11px;
-  border-radius: var(--r-pill);
+  padding: 4px 10px;
+  border-radius: var(--r-6);
   border: 1px solid var(--hairline);
   background: var(--elevated);
   color: var(--body);
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.4;
   cursor: pointer;
   user-select: none;
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
@@ -1812,13 +1871,32 @@ th {
 
 .chip:hover {
   border-color: var(--hairline-strong);
+  background: var(--subtle);
   color: var(--ink);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .chip.on {
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
   color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.chip.is-static {
+  cursor: default;
+  background: var(--subtle);
+  color: var(--mute);
+}
+
+.chip.is-static:hover {
+  border-color: var(--hairline);
+  background: var(--subtle);
+  color: var(--mute);
 }
 
 .fact {
@@ -1865,17 +1943,45 @@ th {
   margin-top: 3px;
 }
 
+.fact-group-label {
+  margin: 12px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mute);
+}
+
+.fact-group-label:first-child {
+  margin-top: 0;
+}
+
 .sync-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 0;
+  padding: 7px 0;
   font-size: 13px;
+  line-height: 1.45;
+  min-width: 0;
   border-top: 1px solid var(--hairline-soft);
 }
 
-.sync-row:first-of-type {
+.sync-row:first-child {
   border-top: 0;
+}
+
+.sync-row > span:not(.tag) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-meta {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
 }
 
 .profile-view {
@@ -1907,6 +2013,13 @@ th {
 
 .profile-view p {
   margin: 0 0 8px;
+}
+
+/* Read-only preview in the "All sections" view: long boilerplate never
+   stretches the page. */
+.profile-view.is-compact {
+  max-height: 360px;
+  overflow: auto;
 }
 
 /* ==========================================================================
@@ -2928,6 +3041,381 @@ dialog::backdrop {
 }
 
 /* ==========================================================================
+   Profile studio & CV — two columns, resume surfaces, ATS readability
+   ========================================================================== */
+
+.pf-studio,
+.pf-pair {
+  display: grid;
+  gap: 16px;
+  align-items: start;
+}
+
+.pf-studio {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+}
+
+.pf-equal {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: stretch;
+  margin-top: 16px;
+}
+
+.pf-pair {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+}
+
+.pf-studio > *,
+.pf-equal > *,
+.pf-pair > * {
+  min-width: 0;
+}
+
+.pf-studio .card,
+.pf-equal .card {
+  margin: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.pf-equal .card .empty {
+  margin: auto 0;
+}
+
+.pf-stack {
+  align-content: start;
+}
+
+/* KPI strip above the studio -------------------------------------------- */
+.pf-kpis {
+  margin: 0 0 16px;
+}
+
+.pf-kpis .stat {
+  padding: 16px 18px;
+}
+
+.pf-kpis .stat .label {
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.pf-kpis .stat .label .ic {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+
+.pf-kpis .stat .value {
+  font-size: 17px;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  margin: 10px 0 2px;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pf-kpis .stat .hint {
+  font-size: 12px;
+}
+
+@media (max-width: 1080px) {
+  .pf-studio,
+  .pf-equal {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .pf-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Active resume summary ----------------------------------------------- */
+.resume-active-box {
+  padding: 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  background: var(--subtle);
+  margin-bottom: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.resume-active-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.resume-active-head b {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-active-head small,
+.resume-active-head .m {
+  font-size: 12px;
+  color: var(--mute);
+}
+
+/* Upload strip --------------------------------------------------------- */
+.resume-upload-box {
+  padding: 12px 14px;
+  border: 1px dashed var(--hairline-strong);
+  border-radius: var(--r-6);
+  background: var(--canvas);
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--body);
+}
+
+.resume-upload-box .up-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.resume-upload-box input[type="file"] {
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--body);
+  width: 100%;
+  max-width: 100%;
+}
+
+.resume-upload-box input[type="file"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-6);
+}
+
+.resume-upload-box input[type="file"]::file-selector-button {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  background: var(--elevated);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  margin-right: 10px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.resume-upload-box input[type="file"]::-webkit-file-upload-button {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  background: var(--elevated);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  margin-right: 10px;
+}
+
+.resume-upload-box input[type="file"]::file-selector-button:hover,
+.resume-upload-box input[type="file"]::-webkit-file-upload-button:hover {
+  border-color: var(--hairline-strong);
+  background: var(--subtle);
+}
+
+.resume-upload-box .btn,
+.resume-file-acts .btn {
+  width: auto;
+}
+
+/* Active file row ------------------------------------------------------ */
+.resume-file-head {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.resume-file-txt {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.resume-file-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.resume-file-name b {
+  overflow-wrap: anywhere;
+}
+
+.resume-file-name svg.i {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--mute);
+}
+
+.resume-file-acts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--body);
+}
+
+/* Panels & metrics ----------------------------------------------------- */
+.pf-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  background: var(--subtle);
+}
+
+.pf-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pf-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 10px 14px;
+  margin: 12px 0;
+}
+
+.pf-metrics .k {
+  font-size: 11.5px;
+  color: var(--mute);
+}
+
+.pf-metrics .v {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+details.pf-disclosure {
+  margin-top: 12px;
+}
+
+details.pf-disclosure > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--accent-ink);
+}
+
+details.pf-disclosure > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--r-xs);
+}
+
+details.pf-disclosure[open] > summary {
+  margin-bottom: 10px;
+}
+
+details.pf-disclosure.pf-box {
+  border-top: 1px solid var(--hairline-soft);
+  padding-top: 12px;
+}
+
+.pf-note {
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--mute);
+}
+
+.pf-note > summary {
+  cursor: pointer;
+}
+
+/* ATS readability ------------------------------------------------------ */
+.ats-box {
+  padding: 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-6);
+  background: var(--subtle);
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--body);
+}
+
+.ats-box > b,
+.ats-box .ats-head {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.ats-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.ats-metrics > div,
+.ats-metrics > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ats-metrics b {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ats-metrics small,
+.ats-metrics .k {
+  font-size: 11.5px;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
    Responsive — 1320 · 1100 · 1080 · 900 · 860 · 700 · 640 · 520
    ========================================================================== */
 
@@ -3114,6 +3602,18 @@ dialog::backdrop {
   .side-foot .nav {
     padding: 4px 8px;
     font-size: 12px;
+  }
+}
+
+/* Very short viewports (≤780px tall): tighten the runtime panel so the
+   sidebar still never scrolls. */
+@media (max-height: 780px) {
+  .side-runtime {
+    padding: 7px;
+    gap: 5px;
+  }
+  .side-runtime-head {
+    padding-bottom: 4px;
   }
 }
 
