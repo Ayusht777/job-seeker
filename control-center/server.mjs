@@ -2101,6 +2101,13 @@ const server = http.createServer(async (req, res) => {
     return res.end(html);
   }
 
+  if (req.method === "GET" && url.pathname === "/geist.css") {
+    const css = read(path.join(HERE, "geist.css"));
+    if (css == null) return json(res, 404, { error: "geist.css not found" });
+    res.writeHead(200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" });
+    return res.end(css);
+  }
+
   if (url.pathname.startsWith("/api/")) {
     // Every API call (GET included — logs can hold personal data) must carry the page token.
     if (req.headers["x-cc-token"] !== TOKEN && url.searchParams.get("token") !== TOKEN) return json(res, 403, { error: "bad token" });
