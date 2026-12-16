@@ -93,9 +93,16 @@ export function createProfileStore({ dir, repos }) {
     if (before) { insertAt(lines, before[0], created); return lines.join("\n"); }
     const withinSec = place.within && findSection(lines, place.within);
     if (withinSec) { insertAt(lines, withinSec[1], created); return lines.join("\n"); }
-    const fallbackHeading = place.create.fallbackHeading ? wrap([place.create.fallbackHeading, "", ...body]) : created;
     const fallbackBefore = place.create.fallbackBefore && findSection(lines, place.create.fallbackBefore);
-    insertAt(lines, fallbackBefore ? fallbackBefore[0] : (wasAt >= 0 ? wasAt : lines.length), fallbackHeading);
+    const at = fallbackBefore ? fallbackBefore[0] : (wasAt >= 0 ? wasAt : lines.length);
+    if (place.create.fallbackHeading) {
+      const parts = place.create.fallbackHeading.split(/\n\s*\n/);
+      const sectionHeading = parts.shift();
+      const inner = [...parts, ...(parts.length ? [""] : []), ...body];
+      insertAt(lines, at, [sectionHeading, "", ...wrap(inner)]);
+      return lines.join("\n");
+    }
+    insertAt(lines, at, created);
     return lines.join("\n");
   }
 
@@ -131,7 +138,7 @@ export function createProfileStore({ dir, repos }) {
     const skills = by("skill");
     const skillNames = skills.map((f) => clean(f.title)).filter(Boolean);
     // Skills
-    out.push({ file: "opsCv", key: "skills", place: { section: /^##\s+Skills/i, create: { heading: "## Skills" } },
+    out.push({ file: "opsCv", key: "skills", place: { section: /^##\s+(?:Technical\s+)?Skills/i, create: { heading: "## Skills" } },
       body: skillNames.length ? [`- **Additional:** ${skillNames.join(", ")}`] : [] });
     out.push({ file: "aioProfile", key: "skills", place: { section: /^##\s+Technical Skills/i, create: { heading: "## Technical Skills", before: /^##\s+(Publications|Awards|References)/i } },
       body: skills.length ? ["### Added in Job Search Control", ...skills.map((f) => `- ${clean(f.title)}${clean(f.detail) ? ` — ${clean(f.detail)}` : ""}`)] : [] });
@@ -181,17 +188,40 @@ export function createProfileStore({ dir, repos }) {
       if (before == null) { results[id] = { ...f, ok: false, error: "file not found" }; continue; }
       let text = before;
       for (const st of steps.filter((s) => s.file === id)) text = writeBlock(text, st.key, st.body, st.place);
-      if (text !== before) {
+      // Safety net: everything that was in the file before must still be there, outside our blocks.
+      const outside = (t) => t.replace(new RegExp(`<!-- ${TAG}:[\\w-]+ -->[\\s\\S]*?<!-- /${TAG}:[\\w-]+ -->\\n?`, "g"), "").replace(/\s+/g, " ").trim();
+      let outsideText = outside(text);
+      if (outsideText !== outside(before)) {
+        // A fallback section heading (e.g. "## Experience") is created outside its block by design.
+        const beforeOutside = outside(before);
+        const addedHeadings = steps
+          .filter((st) => st.file === id)
+          .map((st) => st.place?.create?.fallbackHeading?.split(/\n\s*\n/)[0]?.trim())
+          .filter((h) => h && !beforeOutside.includes(h));
+        if (addedHeadings.length) {
+          const scrubbed = text.split("\n").filter((l) => !addedHeadings.includes(l.trim())).join("\n");
+          outsideText = outside(scrubbed);
+        }
+      }
+      if (outsideText !== outside(before)) {
+        results[id] = { tool: f.tool, label: f.label, ok: false, error: "refusing to overwrite: existing content changed outside dashboard blocks", changed: false };
+        continue;
+      }
+      const changed = text !== before;
+      if (changed) {
+        const tmp = `${f.path}.jsc-${process.pid}.tmp`;
+        fs.writeFileSync(tmp, text);
         const bdir = path.join(BACKUPS, stamp);
         fs.mkdirSync(bdir, { recursive: true });
         fs.writeFileSync(path.join(bdir, `${id}-${path.basename(f.path)}`), before);
-        const tmp = `${f.path}.jsc-tmp`;
-        fs.writeFileSync(tmp, text);
+        if (read(f.path) !== before) {
+          fs.rmSync(tmp, { force: true });
+          results[id] = { tool: f.tool, label: f.label, ok: false, error: "file changed concurrently; skipped overwrite", changed: false };
+          continue;
+        }
         fs.renameSync(tmp, f.path);
       }
-      // Safety net: everything that was in the file before must still be there, outside our blocks.
-      const outside = (t) => t.replace(new RegExp(`<!-- ${TAG}:[\\w-]+ -->[\\s\\S]*?<!-- /${TAG}:[\\w-]+ -->\\n?`, "g"), "").replace(/\s+/g, " ").trim();
-      results[id] = { tool: f.tool, label: f.label, ok: outside(text) === outside(before), changed: text !== before };
+      results[id] = { tool: f.tool, label: f.label, ok: true, changed };
     }
     return { facts, results };
   }
@@ -246,7 +276,7 @@ export function createProfileStore({ dir, repos }) {
     const cv = read(FILES.opsCv.path) || "", p01 = read(FILES.aioProfile.path) || "", cl = read(FILES.aioClaude.path) || "";
     // Text each tool can see, including skills already added through the dashboard.
     const opsAll = cv, aioAll = `${p01}\n${cl}`;
-    const ops = skillsIn(sectionText(cv, /^##\s+Skills/i));
+    const ops = skillsIn(sectionText(cv, /^##\s+(?:Technical\s+)?Skills/i));
     const aio = skillsIn(sectionText(p01, /^##\s+Technical Skills/i) + "\n" + sectionText(cl, /^###\s+Technical Skills/i));
     return {
       onlyAio: aio.filter((x) => !hasSkill(opsAll, x)),

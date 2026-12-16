@@ -38,7 +38,8 @@ function readFactsSummary(rootDir) {
   const raw = read(path.join(rootDir, "control-center", "profile", "facts.json"));
   if (!raw) return "";
   try {
-    const arr = JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    const arr = Array.isArray(parsed) ? parsed : parsed?.facts;
     if (!Array.isArray(arr) || !arr.length) return "";
     return arr.map((f) => `- [${f.type}] ${f.title || ""}${f.employer ? ` @ ${f.employer}` : ""}${f.detail ? `: ${f.detail}` : ""}`).join("\n");
   } catch { return ""; }

@@ -30,7 +30,7 @@ function firstPrompt(lines) {
 export function taskOf(prompt) {
   const txt = String(prompt || "");
   if (/aio-fill-form/.test(txt)) return "Fill form (ai-job-search)";
-  if (/You are an expert CV writer working in LaTeX/.test(txt)) return "Best CV (ai-job-search)";
+  if (/You are an expert CV writer/.test(txt)) return "Best CV (ai-job-search)";
   const cmd = (txt.match(/<command-name>\/?([\w-]+)<\/command-name>/) || [])[1];
   const args = ((txt.match(/<command-args>([\s\S]*?)<\/command-args>/) || [])[1] || "").trim();
   const wrappedCmd = (txt.match(/(?:^|\n)Task:\s*(\/[\w-]+[^\n]*)/) || [])[1]
@@ -99,7 +99,12 @@ export function usageReport(repos, dashboardRuns) {
         task: run ? taskOfLabel(run) || s.task : s.task });
     }
   }
-  sessions.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+  sessions.sort((a, b) => {
+    if (!a.startedAt && !b.startedAt) return 0;
+    if (!a.startedAt) return 1;
+    if (!b.startedAt) return -1;
+    return String(b.startedAt).localeCompare(String(a.startedAt));
+  });
   return sessions;
 }
 

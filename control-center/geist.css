@@ -1107,6 +1107,11 @@ td.acts .btn + .btn {
   color: var(--tag-run-fg);
 }
 
+.tag.finishing {
+  background: var(--tag-wait-bg);
+  color: var(--tag-wait-fg);
+}
+
 .tag.stopped {
   background: var(--tag-stop-bg);
   color: var(--tag-stop-fg);
@@ -3680,6 +3685,10 @@ details.pf-disclosure.pf-box {
   .table-wrap td.acts {
     text-align: left;
     margin-top: 6px;
+    white-space: normal;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .table-wrap td.acts .bl {
     display: inline;

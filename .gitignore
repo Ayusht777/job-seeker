@@ -31,3 +31,7 @@ local-firecrawl/
 *.db
 *.db-wal
 *.db-shm
+
+# Compiled Go job-filter binary
+tools/job-filter-go/job-filter
+tools/job-filter-go/job-filter.exe

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Job Search Control Center — local dashboard for ai-job-search + career-ops.
 // Zero dependencies. Binds to 127.0.0.1 only. Runs only allowlisted actions.
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, systemPrompt as cvSystemPrompt, firstMessage as cvFirstMessage, extractLatex, extractHtml, compileAndCheck } from "./cv-build.mjs";
+import { buildCandidateSummary, preFilterPipelineJobs, buildFilterPrompt, parseFilterResponse, mergeShortlistResults } from "./fast-filter.mjs";
 import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
 import {
   ENV_PATH,
@@ -84,17 +85,19 @@ const DEFAULT_PROVIDERS = [
 function loadProviders() {
   try {
     const fromDb = getSetting("providers", null);
-    if (Array.isArray(fromDb)) return fromDb;
+    if (Array.isArray(fromDb)) return fromDb.map((p) => ({ ...p }));
   } catch {}
   try {
     const raw = fs.readFileSync(PROVIDERS_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed)) return parsed.map((p) => ({ ...p }));
   } catch {}
-  return DEFAULT_PROVIDERS;
+  return DEFAULT_PROVIDERS.map((p) => ({ ...p }));
 }
 function saveProviders(list) {
-  fs.writeFileSync(PROVIDERS_FILE, JSON.stringify(list, null, 2));
+  const tmp = `${PROVIDERS_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(list, null, 2));
+  fs.renameSync(tmp, PROVIDERS_FILE);
   try {
     setSetting("providers", list);
   } catch {}
@@ -114,7 +117,7 @@ const ACTIONS = [
   { id: "ops-scan-dry", repo: "ops", stage: "scan", icon: "eye", label: "Preview a search", kind: "cmd", cmd: [process.execPath, "scan.mjs", "--dry-run"], desc: "Shows what a search would find without saving anything." },
   { id: "ops-liveness", repo: "ops", stage: "liveness", icon: "check", label: "Is this job still open?", kind: "cmd", cmd: [process.execPath, "check-liveness.mjs"], input: "url", desc: "Pick a job (or paste a link) to check whether it's still accepting applications." },
   { id: "ops-verify", repo: "ops", stage: "pipeline", icon: "shield", label: "Health check of my data", kind: "cmd", cmd: [process.execPath, "verify-pipeline.mjs"], desc: "Looks for broken links, duplicates or bad statuses in your lists." },
-  { id: "ops-tracker", repo: "ops", stage: "tracker", icon: "list", label: "Show my applications", kind: "cmd", cmd: [process.execPath, "tracker.mjs"], desc: "Prints every application and its status." },
+  { id: "ops-tracker", repo: "ops", stage: "tracker", icon: "list", label: "Show my applications", kind: "cmd", cmd: [process.execPath, "tracker.mjs", "query"], desc: "Prints every application and its status." },
   { id: "ops-dedup", repo: "ops", stage: "tracker", icon: "broom", label: "Remove duplicate applications", kind: "cmd", cmd: [process.execPath, "dedup-tracker.mjs"], desc: "Cleans up repeated rows in your application list." },
   { id: "ops-normalize", repo: "ops", stage: "tracker", icon: "broom", label: "Tidy application statuses", kind: "cmd", cmd: [process.execPath, "normalize-statuses.mjs"], desc: "Makes status names consistent (e.g. 'applied' vs 'Applied')." },
   { id: "ops-doctor", repo: "ops", stage: "setup", icon: "shield", label: "Check my setup", kind: "cmd", cmd: [process.execPath, "doctor.mjs"], desc: "Confirms career-ops is installed and configured correctly." },
@@ -133,7 +136,9 @@ const ACTIONS = [
 4. Re-run \`bun doctor.mjs\` (or \`node doctor.mjs\`) at the end and summarize what was fixed and the final doctor result.`,
     desc: "Runs doctor.mjs, fixes missing config/profile files and cv.md formatting using your real resume/profile data, and re-checks setup." },
   // career-ops — AI
-  { id: "ops-pipeline-ai", model: "sonnet", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Let AI review my job list", kind: "claude", prompt: "/career-ops pipeline", desc: "Claude scores every job waiting for review against your CV and writes a report for each." },
+  { id: "ops-filter-ai", model: "haiku", effort: "low", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Filter best matches (fast AI)", kind: "fastfilter",
+    desc: "Pre-filters all pending jobs locally in milliseconds, then runs one fast AI pass to shortlist roles that suit your profile so you can review and apply." },
+  { id: "ops-pipeline-ai", model: "sonnet", repo: "ops", stage: "evaluate", primary: false, icon: "spark", label: "Deep AI review of whole job list", kind: "claude", prompt: "/career-ops pipeline", desc: "Sequential full A–H evaluation of pending jobs (slow on large queues — use Filter best matches first)." },
   { id: "ops-eval-url-ai", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Review one job with AI", kind: "claude", prompt: "/career-ops", input: "url", desc: "Full review: checks the job is open and fits your rules, scores it against your CV (x/5) and saves a report. Score 3.0+: also makes a tailored CV PDF. 4.5+: drafts form answers. Adds it to your tracker." },
   { id: "ops-fill-form", model: "sonnet", repo: "ops", stage: "apply", primary: true, icon: "form", label: "Fill the application form", kind: "claude", prompt: "/career-ops apply", input: "url", lean: true, desc: "Pick a job. Agent opens its application form in a browser and fills it in from your CV. You check it and press Submit yourself." },
   { id: "ops-auto-apply", model: "sonnet", repo: "ops", stage: "apply", icon: "form", label: "Auto-apply (approved job)", kind: "claude", prompt: "/career-ops apply", input: "url", lean: true, autoSubmit: true, desc: "Opt-in: after you verify a job is correct, fills the form and submits it automatically (stops only if login/CAPTCHA or missing info)." },
@@ -228,16 +233,6 @@ function listSkills() {
       }
     }
   } catch {}
-  try {
-    const disabledList = getSetting("disabled_skills", []);
-    if (Array.isArray(disabledList)) {
-      for (const name of disabledList) {
-        if (typeof name === "string" && name && !byName.has(name)) {
-          byName.set(name, false);
-        }
-      }
-    }
-  } catch {}
   return [...byName.entries()]
     .map(([name, enabled]) => ({ name, enabled }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -255,6 +250,20 @@ async function getToolsConfig() {
     if (mcpRes.ok) mcpServers = parseMcpList(mcpRes.stdout);
     if (pluginRes.ok) plugins = parsePluginList(pluginRes.stdout);
   }
+  try {
+    const mcpStates = getSetting("mcp_states", {}) || {};
+    const pluginStates = getSetting("plugin_states", {}) || {};
+    if (mcpStates && typeof mcpStates === "object" && !Array.isArray(mcpStates)) {
+      mcpServers = mcpServers.map((m) => (typeof mcpStates[m.name] === "boolean"
+        ? { ...m, status: mcpStates[m.name] ? "enabled" : "disabled" }
+        : m));
+    }
+    if (pluginStates && typeof pluginStates === "object" && !Array.isArray(pluginStates)) {
+      plugins = plugins.map((p) => (typeof pluginStates[p.name] === "boolean"
+        ? { ...p, enabled: pluginStates[p.name] }
+        : p));
+    }
+  } catch {}
   const caps = capsForProvider();
   return {
     agyAvailable,
@@ -319,7 +328,9 @@ function parseAgyModelsOutput(raw) {
 
 function discoverConnectedModels(force = false) {
   if (connectedModelsCache?.length && !force) return Promise.resolve(connectedModelsCache);
-  if (getAgentProvider() !== "agy" || !onPath("agy")) {
+  if (getAgentProvider() === "agy") {
+    if (!onPath("agy")) return Promise.resolve([]);
+  } else {
     connectedModelsCache = CLAUDE_MODELS;
     return Promise.resolve(connectedModelsCache);
   }
@@ -381,9 +392,10 @@ const IDLE_CLOSE_MS = 60 * 60 * 1000; // an unanswered conversation closes itsel
 // ---------- Jobs ----------
 const jobs = new Map(); // id → job
 const listeners = new Map(); // id → Set(res)
+let jobSeq = 0;
 
 function publicJob(j) {
-  const { proc, logStream, idleTimer, ...rest } = j;
+  const { proc, logStream, idleTimer, _childProcs, _fastFilterDone, ...rest } = j;
   return rest;
 }
 
@@ -404,10 +416,20 @@ function emit(job, line, kind = "out") {
   job.tail.push(ev);
   if (job.tail.length > 3000) job.tail.shift();
   logStreamFor(job).write(`[${kind}] ${String(line).replace(/\n/g, "\n    ")}\n`);
-  for (const res of listeners.get(job.id) || []) res.write(`data: ${JSON.stringify(ev)}\n\n`);
+  for (const res of listeners.get(job.id) || []) {
+    try { res.write(`data: ${JSON.stringify(ev)}\n\n`); } catch {}
+  }
 }
 function notify(job, event) {
-  for (const res of listeners.get(job.id) || []) res.write(`event: ${event}\ndata: {}\n\n`);
+  const set = listeners.get(job.id);
+  if (!set) return;
+  for (const res of set) {
+    try {
+      res.write(`event: ${event}\ndata: {}\n\n`);
+      if (event === "end") res.end();
+    } catch {}
+  }
+  if (event === "end") listeners.delete(job.id);
 }
 function saveHistory(job) {
   fs.appendFileSync(HISTORY, JSON.stringify({ ...publicJob(job), tail: undefined }) + "\n");
@@ -576,7 +598,7 @@ function contentTypeForExt(ext) {
 }
 
 function decodeBase64Payload(rawBase64) {
-  const stripped = String(rawBase64 || "").replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+  const stripped = String(rawBase64 || "").replace(/^(?:data:[^;,]*;?(?:[^,]*;)?base64,)/i, "").replace(/\s+/g, "");
   if (!stripped || !/^[A-Za-z0-9+/=]+$/.test(stripped) || stripped.length % 4 !== 0) {
     throw new Error("Invalid base64 file payload");
   }
@@ -775,7 +797,7 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
   const repo = REPOS[action.repo] || { name: "workspace", dir: ROOT };
   const caps = capsForProvider();
   const mode = validPermissionMode(permissionMode, caps);
-  const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${action.id}`;
+  const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${++jobSeq}-${action.id}`;
   const trackedApp = ensureTrackedJobForAction(action, input);
   const noteCtx = { appFolder: trackedApp?.folder_path || null };
   const rawPrompt = action.kind === "claude"
@@ -796,6 +818,7 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
   };
   jobs.set(id, job);
   if (action.kind === "cvbuild") { runCvBuild(job, model); return job; }
+  if (action.kind === "fastfilter") { runFastFilter(job, model); return job; }
   if (action.kind === "cmd") emit(job, `$ ${argv.join(" ")}   (in ${repo.name})`, "sys");
   else emit(job, rawPrompt, "you");
   runProcess(job, argv, prompt);
@@ -826,12 +849,21 @@ function runCvBuild(job, model) {
     emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
     job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return;
   }
-  job.argv = getAgentProvider() === "agy" ? argv : argv.slice(0, -2).concat(["--system-prompt", "(CV writer)"]);
+  const displayArgv = getAgentProvider() === "agy"
+    ? argv
+    : (() => {
+      const i = argv.indexOf("--system-prompt");
+      return i >= 0
+        ? [...argv.slice(0, i), "--system-prompt", "(CV writer)", ...argv.slice(i + 2)]
+        : [...argv, "--system-prompt", "(CV writer)"];
+    })();
+  job.argv = displayArgv;
   const proc = spawn(argv[0], argv.slice(1), { cwd: CV_DIR, detached: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" } });
   proc.stdin.on("error", () => {});
   proc.on("error", (e) => {
     emit(job, `failed to start: ${e.message}`, "err");
     job.status = "failed"; job.endedAt = Date.now(); job.proc = null; saveHistory(job); notify(job, "end");
+    closeJobLog(job);
   });
   job.proc = proc; job.pid = proc.pid; job.status = "running";
   const send = (t) => {
@@ -844,9 +876,9 @@ function runCvBuild(job, model) {
   const finish = (ok, msg) => {
     job.buildOk = ok;
     if (msg) emit(job, msg, ok ? "sys" : "err");
-    if (!ok && job.status !== "stopping" && job.status !== "stopped") {
-      job.status = "failed";
-      notify(job, "state");
+    if (job.status !== "stopping" && job.status !== "stopped") {
+      job.status = ok ? "ok" : "failed";
+      if (!ok) notify(job, "state");
     }
     proc.stdin.end();
     setTimeout(() => { if (job.proc === proc) stopPid(proc.pid); }, 5000).unref();
@@ -906,12 +938,400 @@ function runCvBuild(job, model) {
   });
   proc.stderr.on("data", (d) => d.toString().split("\n").filter((l) => l.trim()).forEach((l) => emit(job, l, "err")));
   proc.on("close", (code) => {
+    if (job.proc !== proc) return;
     job.exitCode = code; job.endedAt = Date.now(); job.proc = null;
     job.status = job.status === "stopping" ? "stopped" : job.buildOk ? "ok" : "failed";
     emit(job, `exit ${code} · ${job.status}`, "sys");
     saveHistory(job); notify(job, "end");
     closeJobLog(job);
   });
+}
+
+function getAllOpenPipelineRows() {
+  const pipe = read(path.join(REPOS.ops.dir, "data/pipeline.md")) || "";
+  const skips = loadSkips();
+  return pendingLinesFromPipeline(pipe)
+    .filter((l) => !isSkipped(skips, splitPipeFields(l)[0]))
+    .map((l) => {
+      const parts = splitPipeFields(l);
+      const url = parts[0] || "";
+      const company = parts[1] || "Unknown";
+      const role = parts[2] || "";
+      const location = parts.slice(3).find((c) => c && !PIPE_META_RE.test(c)) || "";
+      const posted = (l.match(/posted:\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
+      return { url, company, role, location, posted, region: region(location) };
+    });
+}
+
+function getFilteredShortlist() {
+  const saved = getSetting("ops_ai_shortlist", null);
+  if (!saved || !Array.isArray(saved.items)) return null;
+  const skips = loadSkips();
+  const appliedUrls = new Set();
+  try {
+    const opsApps = mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")), TRACKER_ALIASES);
+    for (const r of opsApps) {
+      if (r.url && /\b(?:applied|submitted|interview|offer|accepted|hired|pending|aplicad[oa]|enviad[oa])\b/i.test(String(r.status || ""))) {
+        appliedUrls.add(normUrl(r.url));
+      }
+    }
+  } catch {}
+  try {
+    const dbState = listTrackingState();
+    for (const a of dbState?.applications || []) {
+      if (a.norm_url && ["applied", "interview", "offer", "hired", "accepted", "skipped"].includes(String(a.status || "").toLowerCase())) {
+        appliedUrls.add(a.norm_url);
+      }
+    }
+  } catch {}
+  const items = saved.items.filter((x) => {
+    if (!x?.url) return false;
+    const nu = normUrl(x.url);
+    return !isSkipped(skips, x.url) && !appliedUrls.has(nu);
+  });
+  return { ...saved, items };
+}
+
+const GO_FILTER_DIR = path.join(ROOT, "tools", "job-filter-go");
+
+// Builds (or reuses) the parallel Go JD pre-filter binary. Returns its path,
+// or null when Go is unavailable / the build fails (caller falls back to JS).
+function ensureGoFilterBinary() {
+  const goDir = GO_FILTER_DIR;
+  const mainGo = path.join(goDir, "main.go");
+  if (!fs.existsSync(mainGo)) return null;
+  const binPath = path.join(goDir, process.platform === "win32" ? "job-filter.exe" : "job-filter");
+  let stale = true;
+  try {
+    stale = fs.statSync(binPath).mtimeMs < fs.statSync(mainGo).mtimeMs;
+  } catch {
+    stale = true;
+  }
+  if (!stale) return binPath;
+  if (!onPath("go")) return null;
+  try {
+    execFileSync("go", ["build", "-o", binPath, "."], { cwd: goDir, timeout: 60000, stdio: "pipe" });
+    return fs.existsSync(binPath) ? binPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function trackChildProc(job, proc) {
+  if (!job._childProcs) job._childProcs = new Set();
+  job._childProcs.add(proc);
+  const drop = () => { job._childProcs?.delete(proc); };
+  proc.once("close", drop);
+  proc.once("error", drop);
+}
+
+function finishFastFilter(job, ok, msg) {
+  if (job._fastFilterDone) return;
+  job._fastFilterDone = true;
+  job.buildOk = ok;
+  if (msg) emit(job, msg, ok ? "sys" : "err");
+  const stopped = job.status === "stopping" || job.status === "stopped";
+  job.status = stopped ? "stopped" : ok ? "ok" : "failed";
+  job.endedAt = Date.now();
+  job.exitCode = stopped ? null : (ok ? 0 : 1);
+  const pids = new Set();
+  if (job.proc?.pid) pids.add(job.proc.pid);
+  if (job.pid) pids.add(job.pid);
+  for (const p of job._childProcs || []) if (p?.pid) pids.add(p.pid);
+  job.proc = null;
+  job.pid = null;
+  for (const pid of pids) stopPid(pid);
+  job._childProcs?.clear();
+  if (!ok && !stopped) notify(job, "state");
+  emit(job, `exit ${job.exitCode ?? "signal"} · ${job.status}`, "sys");
+  saveHistory(job);
+  notify(job, "end");
+  closeJobLog(job);
+}
+
+// Runs the Go binary (stdin JSON -> NDJSON progress/result on stdout), tracking
+// the child so /api/stop and shutdown kill it cleanly. Resolves the result line
+// or null if the process failed / produced no result.
+function runGoFilter(job, goBin, payload) {
+  return new Promise((resolve) => {
+    let proc;
+    try {
+      proc = spawn(goBin, [], {
+        cwd: GO_FILTER_DIR, detached: true, stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
+      });
+    } catch (e) {
+      emit(job, `Go filter failed to start (${e.message}); falling back to JS pre-filter.`, "sys");
+      resolve(null);
+      return;
+    }
+    job.proc = proc; job.pid = proc.pid;
+    trackChildProc(job, proc);
+    let buf = "", result = null, stderrBuf = "", settled = false;
+    const handleLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let o;
+      try { o = JSON.parse(trimmed); } catch { return; }
+      if (o.type === "progress") {
+        emit(job, `Live JD scan: ${o.done}/${o.total} checked · ${o.live} alive · ${o.dead} dead`, "sys");
+      } else if (o.type === "result") {
+        result = o;
+      } else if (o.type === "error") {
+        emit(job, `Go filter error: ${o.error}`, "err");
+      }
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (buf.trim()) { handleLine(buf); buf = ""; }
+      if (job.proc === proc) { job.proc = null; job.pid = null; }
+      if (resolve) resolve(result);
+    };
+    proc.stdout.on("data", (d) => {
+      buf += d.toString();
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        handleLine(buf.slice(0, i));
+        buf = buf.slice(i + 1);
+      }
+    });
+    proc.stderr.on("data", (d) => {
+      if (stderrBuf.length < 4000) stderrBuf += d.toString();
+    });
+    proc.stdin.on("error", () => {});
+    proc.on("error", (e) => {
+      emit(job, `Go filter failed: ${e.message}`, "err");
+      finish();
+    });
+    proc.on("close", (code) => {
+      if (code !== 0 && code !== null && stderrBuf.trim()) {
+        emit(job, `Go filter stderr: ${stderrBuf.trim().slice(0, 500)}`, "err");
+      }
+      finish();
+    });
+    try {
+      proc.stdin.end(JSON.stringify(payload));
+    } catch (e) {
+      emit(job, `Go filter input error: ${e.message}`, "err");
+      finish();
+    }
+  });
+}
+
+// One headless AI turn scoring a shard of candidates. The child proc is
+// registered in job._childProcs so Stop/shutdown kills all shards.
+function runFilterShard(job, shardCandidates, candSummary, model, effort, shardLabel) {
+  return new Promise((resolve) => {
+    if (job.status === "stopping" || job.status === "stopped") { resolve([]); return; }
+    const prompt = buildFilterPrompt(candSummary, shardCandidates);
+    const argv = getAgentProvider() === "agy"
+      ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "-p="]
+      : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project"];
+    if (effort) argv.push("--effort", effort);
+    if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
+    if (!onPath(argv[0])) {
+      emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
+      resolve([]);
+      return;
+    }
+    job.argv = argv;
+    let proc;
+    try {
+      proc = spawn(argv[0], argv.slice(1), {
+        cwd: CV_DIR, detached: true, stdio: ["pipe", "pipe", "pipe"],
+        env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
+      });
+    } catch (e) {
+      emit(job, `AI shard ${shardLabel} failed to start: ${e.message}`, "err");
+      resolve([]);
+      return;
+    }
+    proc.stdin.on("error", () => {});
+    trackChildProc(job, proc);
+
+    let text = "", buf = "", handled = false, timer = null;
+    const settle = (matches) => {
+      if (handled) return;
+      handled = true;
+      if (timer) clearTimeout(timer);
+      try { proc.stdin.end(); } catch {}
+      const linger = setTimeout(() => {
+        try { if (proc.exitCode === null && proc.signalCode === null) stopPid(proc.pid); } catch {}
+      }, 5000);
+      linger.unref?.();
+      resolve(matches);
+    };
+    timer = setTimeout(() => {
+      if (job.status !== "stopping" && job.status !== "stopped") emit(job, `AI shard ${shardLabel} timed out.`, "err");
+      try { stopPid(proc.pid); } catch {}
+      settle([]);
+    }, 180000);
+    timer.unref?.();
+
+    proc.stderr.on("data", (d) => d.toString().split("\n").filter((l) => l.trim()).forEach((l) => emit(job, `[shard ${shardLabel}] ${l.replace(/\x1b\[[0-9;]*m/g, "")}`, "err")));
+
+    const handleTurn = () => {
+      if (handled) return;
+      if (job.status === "stopping" || job.status === "stopped") { settle([]); return; }
+      settle(parseFilterResponse(text, shardCandidates));
+    };
+
+    proc.stdout.on("data", (d) => {
+      buf += d.toString(); let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let o; try { o = JSON.parse(line); } catch { continue; }
+        const sid = o.conversation_id || o.session_id || o.result?.conversation_id || o.step_update?.conversation_id;
+        if (sid) job.sessionId = sid;
+        if (o.event === "step_update" && o.step_update?.step_type === "agent_response" && o.step_update.text_delta) text += o.step_update.text_delta;
+        if (o.event === "result" && o.result) {
+          if (!text && o.result.response) text = o.result.response;
+          if ((o.result.status && o.result.status !== "SUCCESS") || o.result.error) {
+            if (job.status !== "stopping" && job.status !== "stopped") {
+              emit(job, `[shard ${shardLabel}] ${String(o.result.error || o.result.response || `agent status ${o.result.status || "error"}`).slice(0, 400)}`, "err");
+            }
+            settle([]);
+            continue;
+          }
+          handleTurn();
+        }
+        if (o.type === "assistant") for (const c of o.message?.content || []) if (c.type === "text") text += c.text;
+        if (o.type === "result") {
+          job.costUsd = (job.costUsd || 0) + (Number(o.total_cost_usd) || 0);
+          if (!text && typeof o.result === "string") text = o.result;
+          if ((o.status && o.status !== "SUCCESS") || o.is_error) {
+            if (job.status !== "stopping" && job.status !== "stopped") {
+              emit(job, `[shard ${shardLabel}] ${String(o.error || o.result || `agent status ${o.status || "error"}`).slice(0, 400)}`, "err");
+            }
+            settle([]);
+            continue;
+          }
+          handleTurn();
+        }
+      }
+    });
+    proc.on("error", (e) => {
+      if (job.status !== "stopping" && job.status !== "stopped") emit(job, `[shard ${shardLabel}] failed: ${e.message}`, "err");
+      settle([]);
+    });
+    proc.on("close", (code) => {
+      if (job.status === "stopping" || job.status === "stopped") { settle([]); return; }
+      if (handled) return;
+      if (buf.trim()) { text += buf; buf = ""; }
+      if (text.trim()) {
+        settle(parseFilterResponse(text, shardCandidates));
+      } else {
+        emit(job, `[shard ${shardLabel}] exited with code ${code} and returned no matches.`, "err");
+        settle([]);
+      }
+    });
+    emit(job, `AI shard ${shardLabel}: scoring ${shardCandidates.length} candidates…`, "sys");
+    try {
+      proc.stdin.write(JSON.stringify(streamUserPayload(prompt)) + "\n");
+    } catch (e) {
+      emit(job, `[shard ${shardLabel}] input error: ${e.message}`, "err");
+      settle([]);
+    }
+  });
+}
+
+async function runFastFilter(job, model) {
+  fs.mkdirSync(CV_DIR, { recursive: true });
+  const t0 = Date.now();
+  job._childProcs = new Set();
+  job._fastFilterDone = false;
+  const allOpen = getAllOpenPipelineRows();
+  if (!allOpen.length) {
+    emit(job, "No pending jobs in career-ops/data/pipeline.md. Run 'Find new jobs' first.", "sys");
+    job.buildOk = true; job.status = "ok"; job.endedAt = Date.now();
+    saveHistory(job); notify(job, "end"); closeJobLog(job); return;
+  }
+  const cand = buildCandidateSummary(ROOT);
+  if (!cand.summary.trim()) {
+    emit(job, "Upload your Base Resume in My profile → Base Resume first so AI knows what roles fit you.", "err");
+    job.status = "failed"; job.endedAt = Date.now();
+    saveHistory(job); notify(job, "end"); closeJobLog(job); return;
+  }
+
+  let candidates = [];
+  const totalScanned = allOpen.length;
+  let usedGo = false;
+  const goBin = ensureGoFilterBinary();
+  if (goBin) {
+    const payload = {
+      preferIndia: !!cand.preferIndia,
+      isEarlyCareer: !!cand.isEarlyCareer,
+      skillTokens: [...cand.skillTokens],
+      candidateLimit: 120,
+      finalLimit: 45,
+      concurrency: 24,
+      items: allOpen.map((x) => ({
+        url: x.url, company: x.company, role: x.role,
+        location: x.location || "", posted: x.posted || "", region: x.region || "abroad",
+      })),
+    };
+    emit(job, `Go JD pre-filter: scanning ${allOpen.length} pending jobs with 24 concurrent workers (live ATS descriptions, SSRF-safe)…`, "sys");
+    const goResult = await runGoFilter(job, goBin, payload);
+    if (job.status === "stopping" || job.status === "stopped") { finishFastFilter(job, false, ""); return; }
+    if (goResult && Array.isArray(goResult.candidates)) {
+      usedGo = true;
+      candidates = goResult.candidates.filter((c) => c && c.url).slice(0, 45);
+      emit(job, `Go JD pre-filter done (${goResult.durationMs ?? 0}ms): ${goResult.total} pending → ${goResult.sieved} sieved → ${goResult.fetched} live JDs fetched, ${goResult.dead} dead dropped → ${candidates.length} candidates for AI.`, "sys");
+    } else {
+      emit(job, "Go JD pre-filter produced no result — falling back to local JS title pre-filter.", "sys");
+    }
+  } else {
+    emit(job, "Go JD pre-filter binary not available (go not on PATH or build failed) — using local JS title pre-filter.", "sys");
+  }
+  if (!usedGo) {
+    const pre = preFilterPipelineJobs(allOpen, cand, { limit: 45 });
+    candidates = pre.candidates;
+    emit(job, `Local pre-filter (${Date.now() - t0}ms, 0 AI tokens): ${pre.total} pending jobs → ${candidates.length} strongest role/location candidates.`, "sys");
+  }
+  if (!candidates.length) {
+    setSetting("ops_ai_shortlist", { createdAt: new Date().toISOString(), totalScanned, prefilteredCount: 0, model: job.model, items: [] });
+    finishFastFilter(job, true, "No matching roles passed the local role/location pre-filter.");
+    return;
+  }
+
+  const effort = validEffort(job.effort);
+  const shardCount = Math.max(1, Math.min(3, Math.ceil(candidates.length / 15)));
+  const perShard = Math.ceil(candidates.length / shardCount);
+  const shards = [];
+  for (let i = 0; i < candidates.length; i += perShard) shards.push(candidates.slice(i, i + perShard));
+  emit(job, `AI shortlist: ${shards.length} parallel shard(s) (${candidates.length} candidates) via ${getAgentProvider()} — curated shortlist only, no auto-apply.`, "sys");
+  const chunks = await Promise.all(
+    shards.map((shard, i) =>
+      runFilterShard(job, shard, cand.summary, model, effort, `${i + 1}/${shards.length}`).catch((e) => {
+        emit(job, `AI shard ${i + 1}/${shards.length} failed: ${e?.message || e}`, "err");
+        return [];
+      })
+    )
+  );
+  if (job.status === "stopping" || job.status === "stopped") { finishFastFilter(job, false, ""); return; }
+  const matched = mergeShortlistResults(chunks, candidates);
+  if (!matched.length) {
+    finishFastFilter(job, false, "Could not parse any job matches from the AI shard responses.");
+    return;
+  }
+
+  setSetting("ops_ai_shortlist", {
+    createdAt: new Date().toISOString(),
+    totalScanned,
+    prefilteredCount: candidates.length,
+    model: job.model,
+    items: matched,
+  });
+  const table = [
+    "| Fit | Company | Role | Location | Why it suits you |",
+    "| --- | --- | --- | --- | --- |",
+    ...matched.map((m) => `| ${m.fit}% (${m.verdict}) | ${m.company} | [${m.role}](${m.url}) | ${m.location || m.region} | ${m.reason} |`),
+  ].join("\n");
+  emit(job, table, "ai");
+  notify(job, "state");
+  finishFastFilter(job, true, `Shortlisted ${matched.length} matching job(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s. Review them on career-ops and apply to the ones you want.`);
 }
 
 // Rebuild a finished conversation (e.g. from before a server restart) so it can be continued.
@@ -962,8 +1382,11 @@ function finishJob(job, why) {
 }
 
 function stopPid(pid) {
+  if (!pid) return;
   try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch {} }
-  setTimeout(() => { try { process.kill(-pid, "SIGKILL"); } catch {} }, 5000).unref();
+  setTimeout(() => {
+    try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
+  }, 5000).unref();
 }
 
 // ---------- State readers ----------
@@ -2226,7 +2649,10 @@ async function readBody(req, res, maxBytes = 1e5) {
   }
 }
 
+const isObjectBody = (b) => b !== null && typeof b === "object" && !Array.isArray(b);
+
 const server = http.createServer(async (req, res) => {
+  try {
   // DNS-rebinding guard: only accept our own host header.
   const okHost = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
   if (!okHost.includes(req.headers.host)) return json(res, 403, { error: "bad host" });
@@ -2254,11 +2680,16 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, {
         now: Date.now(),
         repos: { aio: aioState(), ops: opsState() },
+        opsShortlist: getFilteredShortlist(),
         skipped: Object.values(loadSkips()).filter((j) => !j.undone).sort((a, b) => b.at - a.at),
         jobs: [...jobs.values()].map((j) => ({ ...publicJob(j), tail: undefined })).reverse(),
         history: history(),
         external: procs,
       });
+    }
+    if (req.method === "POST" && url.pathname === "/api/ops-shortlist/clear") {
+      setSetting("ops_ai_shortlist", null);
+      return json(res, 200, { ok: true });
     }
     if (req.method === "GET" && url.pathname === "/api/actions") {
       const models = await discoverConnectedModels();
@@ -2276,10 +2707,15 @@ const server = http.createServer(async (req, res) => {
       if (!job) return json(res, 404, { error: "no such job" });
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
       for (const ev of job.tail) res.write(`data: ${JSON.stringify(ev)}\n\n`);
-      if (!job.proc) { res.write(`event: end\ndata: {}\n\n`); return res.end(); }
+      if (!job.proc) { res.write(`event: end\ndata: {}\n\n`); listeners.delete(job.id); return res.end(); }
       if (!listeners.has(job.id)) listeners.set(job.id, new Set());
       listeners.get(job.id).add(res);
-      req.on("close", () => listeners.get(job.id)?.delete(res));
+      req.on("close", () => {
+        const set = listeners.get(job.id);
+        if (!set) return;
+        set.delete(res);
+        if (!set.size) listeners.delete(job.id);
+      });
       return;
     }
 
@@ -2593,12 +3029,28 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/best-cv") {
       const d = REPOS.aio.dir;
       const m = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return null; } };
-      const pdf = m(path.join(d, "cv", "main_best.pdf"));
+      const pdfPath = path.join(d, "cv", "main_best.pdf");
+      const pdf = m(pdfPath);
       // Newest change to anything the CV is built from.
       const profileAt = Math.max(...[path.join(d, "CLAUDE.md"), path.join(d, ".claude/skills/job-application-assistant/01-candidate-profile.md"),
-        path.join(d, "cv", "main_example.tex")].map(m).filter(Boolean));
+        path.join(d, "cv", "main_example.tex"), path.join(ROOT, "local-data", "base-resume", "base-resume.txt"),
+        path.join(REPOS.ops.dir, "cv.md"), path.join(HERE, "profile", "facts.json")].map(m).filter(Boolean));
       const log = read(path.join(d, "cv", "main_best.log")) || "";
-      const pages = +((log.match(/Output written on .*?\((\d+) pages?/) || [])[1] || 0) || null;
+      let pages = +((log.match(/Output written on .*?\((\d+) pages?/) || [])[1] || 0) || null;
+      if (!pages && pdf) {
+        const info = await execCmd("pdfinfo", [pdfPath], 10000);
+        if (info.ok) {
+          const pm = info.stdout.match(/^Pages:\s+(\d+)/m);
+          if (pm) pages = Number(pm[1]) || null;
+        }
+        if (!pages) {
+          const txt = await execCmd("pdftotext", ["-layout", pdfPath, "-"], 20000);
+          if (txt.ok) {
+            const formFeeds = (txt.stdout.match(/\f/g) || []).length;
+            pages = formFeeds || (txt.stdout.trim() ? 1 : null);
+          }
+        }
+      }
       const job = [...jobs.values()].find((j) => j.actionId === "aio-best-cv" && j.proc);
       const last = [...jobs.values(), ...history()].filter((j) => j.actionId === "aio-best-cv").sort((a, b) => b.startedAt - a.startedAt)[0];
       return json(res, 200, { exists: !!pdf, builtAt: pdf, profileAt, stale: !!pdf && profileAt > pdf, pages, running: job?.id || null,
@@ -2678,6 +3130,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const list = loadProviders();
       if (b.op === "add") {
         const name = String(b.name || "").trim().slice(0, 80);
@@ -2717,6 +3170,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const clearing = Boolean(b.clear) || String(b.mode || "").trim().toLowerCase() === "none";
       try {
         saveFirecrawlEnv({
@@ -2734,7 +3188,8 @@ const server = http.createServer(async (req, res) => {
           } else {
             const prev = getSetting("firecrawl_config", null);
             const prevKey = prev && typeof prev === "object" && typeof prev.firecrawlApiKey === "string" ? prev.firecrawlApiKey : "";
-            const nextKey = b.apiKey ? String(b.apiKey).trim() : prevKey;
+            const providedKey = b.apiKey ? String(b.apiKey).trim() : "";
+            const firecrawlApiKey = status.hasApiKey ? (providedKey || prevKey) : "";
             setSetting("firecrawl_config", {
               mode: status.mode,
               localUrl: status.localUrl,
@@ -2743,7 +3198,7 @@ const server = http.createServer(async (req, res) => {
               hasApiKey: status.hasApiKey,
               // Keep the key in SQLite so the dashboard survives an .env wipe;
               // only the masked value is ever returned to the browser.
-              ...(nextKey ? { firecrawlApiKey: nextKey } : {}),
+              firecrawlApiKey,
             });
           }
         } catch {}
@@ -2781,6 +3236,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const r = await testFirecrawlConnection({
         mode: b.mode,
         localUrl: b.localUrl,
@@ -2798,10 +3254,11 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const op = String(b.op || "").trim();
       if (op === "mcp-toggle" || op === "plugin-toggle") {
         const name = String(b.name || "").trim();
-        if (!/^[a-zA-Z0-9._-]+$/.test(name)) return json(res, 400, { error: "Invalid name" });
+        if (!/^[a-zA-Z0-9._-]+$/.test(name) || name === "." || name === "..") return json(res, 400, { error: "Invalid name" });
         if (!onPath("agy")) return json(res, 400, { error: "agy CLI is not installed" });
         const sub = op === "mcp-toggle" ? "mcp" : "plugin";
         const requested = b.enable ?? b.enabled;
@@ -2819,19 +3276,23 @@ const server = http.createServer(async (req, res) => {
       }
       if (op === "skill-toggle") {
         const name = String(b.name || "").trim();
-        if (!/^[a-zA-Z0-9._-]+$/.test(name)) return json(res, 400, { error: "Invalid name" });
+        if (!/^[a-zA-Z0-9._-]+$/.test(name) || name === "." || name === "..") return json(res, 400, { error: "Invalid name" });
         const enable = b.enable === true || b.enable === 1 || b.enable === "1" || b.enable === "true";
         const enabledDir = path.join(ROOT, ".agents/skills");
         const disabledDir = path.join(ROOT, ".agents/skills-disabled");
         const enabledPath = path.join(enabledDir, name);
         const disabledPath = path.join(disabledDir, name);
+        const present = (p) => {
+          if (fs.existsSync(p)) return true;
+          try { fs.lstatSync(p); return true; } catch { return false; }
+        };
         fs.mkdirSync(disabledDir, { recursive: true });
         if (enable) {
-          if (fs.existsSync(disabledPath) && !fs.existsSync(enabledPath)) {
+          if (present(disabledPath) && !present(enabledPath)) {
             fs.renameSync(disabledPath, enabledPath);
           }
         } else {
-          if (fs.existsSync(enabledPath) && !fs.existsSync(disabledPath)) {
+          if (present(enabledPath) && !present(disabledPath)) {
             fs.renameSync(enabledPath, disabledPath);
           }
         }
@@ -2915,6 +3376,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const r = await scrapeJobsFromUrl(b.url, {
         useBrowser: b.useBrowser !== false,
         useFirecrawl: b.useFirecrawl !== false,
@@ -2927,6 +3389,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       let jobUrl;
       try {
         const u = new URL(String(b.url || "").trim());
@@ -2989,6 +3452,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const action = ACTIONS.find((a) => a.id === b?.id);
       if (!action) return json(res, 400, { error: "unknown action" });
       let input = null;
@@ -3011,6 +3475,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const text = String(b.text || "").trim().slice(0, 8000);
       if (!text) return json(res, 400, { error: "Type a message first" });
       const job = reviveJob(String(b.jobId || ""));
@@ -3078,6 +3543,7 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const job = jobs.get(String(b.jobId || ""));
       if (!job?.proc) return json(res, 404, { error: "Nothing to finish" });
       finishJob(job);
@@ -3088,12 +3554,18 @@ const server = http.createServer(async (req, res) => {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
       const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       if (b.jobId) {
         const job = jobs.get(b.jobId);
-        if (!job?.proc) return json(res, 404, { error: "not running" });
+        const childProcs = job?._childProcs ? [...job._childProcs] : [];
+        const runningFastFilter = job?.kind === "fastfilter" && job?.status === "running";
+        if (!job || (!job.proc && !childProcs.length && !runningFastFilter)) return json(res, 404, { error: "not running" });
         job.status = "stopping";
         emit(job, "stop requested", "sys");
-        stopPid(job.pid);
+        const pids = new Set();
+        if (job.proc && (job.pid || job.proc.pid)) pids.add(job.pid || job.proc.pid);
+        for (const p of childProcs) if (p?.pid) pids.add(p.pid);
+        for (const pid of pids) stopPid(pid);
         return json(res, 200, { ok: true });
       }
       if (b.pid) {
@@ -3108,18 +3580,47 @@ const server = http.createServer(async (req, res) => {
     }
   }
   json(res, 404, { error: "not found" });
+  } catch (err) {
+    if (!res.headersSent) return json(res, 500, { error: err?.message || "Internal server error" });
+    try { res.end(); } catch {}
+  }
 });
 
-function shutdown() {
+let shuttingDown = false;
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  const active = [];
   for (const j of jobs.values()) {
-    if (j.proc) {
+    const childProcs = j._childProcs ? [...j._childProcs] : [];
+    if (j.proc || childProcs.length) {
+      active.push(j);
       if (j.status !== "stopping") j.status = "stopping";
-      stopPid(j.pid);
+      const pids = new Set();
+      if (j.proc && (j.pid || j.proc.pid)) pids.add(j.pid || j.proc.pid);
+      for (const p of childProcs) if (p?.pid) pids.add(p.pid);
+      for (const pid of pids) stopPid(pid);
     }
+  }
+  try { await stopFirecrawlLocal(); } catch {}
+  if (active.length) {
+    const deadline = Date.now() + 2000;
+    while (active.some((j) => j.proc || (j._childProcs && j._childProcs.size)) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    for (const j of active) {
+      const pids = new Set();
+      if (j.proc && (j.pid || j.proc.pid)) pids.add(j.pid || j.proc.pid);
+      for (const p of j._childProcs || []) if (p?.pid) pids.add(p.pid);
+      for (const pid of pids) {
+        try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch {} }
+      }
+    }
+  }
+  for (const j of jobs.values()) {
+    if (active.includes(j)) saveHistory(j);
     closeJobLog(j);
   }
-  // firecrawl-local is killed synchronously (SIGTERM) before we exit.
-  stopFirecrawlLocal();
   process.exit(0);
 }
 process.on("SIGINT", shutdown);
