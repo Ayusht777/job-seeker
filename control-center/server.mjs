@@ -137,6 +137,11 @@ const ACTIONS = [
   { id: "ops-eval-url-ai", repo: "ops", stage: "evaluate", primary: true, icon: "spark", label: "Review one job with AI", kind: "claude", prompt: "/career-ops", input: "url", desc: "Full review: checks the job is open and fits your rules, scores it against your CV (x/5) and saves a report. Score 3.0+: also makes a tailored CV PDF. 4.5+: drafts form answers. Adds it to your tracker." },
   { id: "ops-fill-form", model: "sonnet", repo: "ops", stage: "apply", primary: true, icon: "form", label: "Fill the application form", kind: "claude", prompt: "/career-ops apply", input: "url", lean: true, desc: "Pick a job. Agent opens its application form in a browser and fills it in from your CV. You check it and press Submit yourself." },
   { id: "ops-auto-apply", model: "sonnet", repo: "ops", stage: "apply", icon: "form", label: "Auto-apply (approved job)", kind: "claude", prompt: "/career-ops apply", input: "url", lean: true, autoSubmit: true, desc: "Opt-in: after you verify a job is correct, fills the form and submits it automatically (stops only if login/CAPTCHA or missing info)." },
+  { id: "ops-ask-ai", model: "sonnet", effort: "medium", repo: "ops", stage: "apply", icon: "spark", label: "Ask AI about a job", kind: "claude", input: "text", askBox: true,
+    prompt: `Help the candidate answer application questions or fill out fields for this specific job.
+Use ONLY real facts from the candidate's uploaded Base Resume (\`../local-data/base-resume/base-resume.txt\`), \`../control-center/profile/facts.json\`, and \`career-ops/cv.md\` (never invent roles, metrics, or skills).
+If the candidate gave a specific question below, answer it concisely and ready to paste into the form. If they didn't give a question yet, briefly summarize the role's key requirements and ask what form question(s) they want answered.`,
+    desc: "Answers custom application form questions for any job using your Base Resume and saved profile." },
   { id: "ops-scan-ai", model: "sonnet", effort: "medium", repo: "ops", stage: "scan", icon: "spark", label: "Find jobs + AI summary", kind: "claude", prompt: "/career-ops scan", desc: "Searches for jobs, then Claude summarizes the best new matches." },
   // ai-job-search — free scripts
   { id: "aio-report", repo: "aio", stage: "outcome", icon: "chart", label: "Build my progress report", kind: "cmd", cmd: ["python3", "tools/html_report.py"], desc: "Creates an HTML page with charts of all your applications." },
@@ -774,7 +779,7 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
   const trackedApp = ensureTrackedJobForAction(action, input);
   const noteCtx = { appFolder: trackedApp?.folder_path || null };
   const rawPrompt = action.kind === "claude"
-    ? (input ? (action.input === "text" ? `${action.prompt}\n\nLatest doctor.mjs output:\n\`\`\`\n${input}\n\`\`\`` : `${action.prompt} ${input}`) : action.prompt)
+    ? (input ? (action.input === "text" ? `${action.prompt}\n\n${action.id === "ops-fix-setup-ai" ? "Latest doctor.mjs output:" : "Job & question:"}\n\`\`\`\n${input}\n\`\`\`` : `${action.prompt} ${input}`) : action.prompt)
     : null;
   const prompt = rawPrompt && getAgentProvider() === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
   const prefs = modelPrefsList();
@@ -3022,6 +3027,51 @@ const server = http.createServer(async (req, res) => {
       const b = parsed.body;
       try { setSkip(b); } catch (e) { return json(res, 400, { error: e.message }); }
       return json(res, 200, { ok: true });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/manual-apply") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body || {};
+      const rawUrl = String(b.url || "").trim();
+      const company = String(b.company || "").trim() || (rawUrl ? (() => { try { return new URL(rawUrl).hostname.replace(/^www\./, ""); } catch { return "Manual"; } })() : "Manual");
+      const role = String(b.role || "").trim() || "Applied Role";
+      try {
+        const k = rawUrl ? normUrl(rawUrl) : "";
+        const application = upsertApplication({
+          company,
+          role,
+          url: rawUrl,
+          normUrl: k,
+          source: String(b.source || "manual"),
+          status: "applied",
+          location: String(b.location || ""),
+          notes: String(b.notes || "Applied manually from dashboard"),
+        });
+        // If present as pending in career-ops/data/pipeline.md, mark it applied so it leaves the pending list.
+        if (k) {
+          const pipeFile = path.join(REPOS.ops.dir, "data/pipeline.md");
+          try {
+            const txt = fs.readFileSync(pipeFile, "utf8");
+            const eol = txt.includes("\r\n") ? "\r\n" : "\n";
+            const lines = txt.replace(/\r\n/g, "\n").split("\n");
+            const urlOf = (l) => normUrl((l.slice(6).split(" | ")[0] || "").trim());
+            const idx = lines.findIndex((l) => l.startsWith("- [ ] ") && urlOf(l) === k);
+            if (idx >= 0) {
+              const today = new Date().toISOString().slice(0, 10);
+              const doneLine = `- [x] ${lines[idx].slice(6)} | APPLIED (marked applied in dashboard, ${today})`;
+              lines.splice(idx, 1);
+              const procIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "processed");
+              if (procIdx >= 0) lines.splice(procIdx + 1, 0, doneLine);
+              else lines.push(doneLine);
+              replaceIfUnchanged(pipeFile, txt, lines.join(eol), "pipeline");
+            }
+          } catch {}
+        }
+        return json(res, 200, { ok: true, application });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/finish") {

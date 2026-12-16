@@ -266,6 +266,20 @@ function toast(msg, act) {
 // Skip a job: it leaves the shortlist, the found/waiting lists and the job picker. Undo from the toast or the Skipped list.
 const skipAttrs = (url, company, role, from) => `data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-from="${from}"`;
 const skipBtn = (url, company, role, from, compact) => `<button class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip this job" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}${compact ? "" : `<span class="bl">Skip</span>`}</button>`;
+const manualApplyBtn = (url, company, role, source, loc, compact) => `<button class="btn sm" data-markapplied="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-source="${esc(source)}" data-loc="${esc(loc || "")}" data-tip="Tick if you applied manually — adds to Applications tracking list">${ic("check")}${compact ? `<span class="bl">Applied</span>` : "Mark applied"}</button>`;
+const askJobBtn = (url, company, role, loc, compact) => `<button class="btn sm ai" data-askjob="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-loc="${esc(loc || "")}" data-tip="Ask AI to answer application questions for this job">${ic("spark")}${compact ? `<span class="bl">Ask AI</span>` : "Ask AI"}</button>`;
+async function markApplied(d, btn) {
+  try {
+    const r = await fetch("/api/manual-apply", {
+      method: "POST", headers: H,
+      body: JSON.stringify({ url: d.url, company: d.company, role: d.role, source: d.source || "manual", location: d.loc || "" }),
+    });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) { if (btn) btn.disabled = false; return toast(res.error || "Couldn't mark as applied"); }
+    toast("Marked applied — added to Applications", { label: "View", run: () => go("apps") });
+    await refresh(true);
+  } catch { if (btn) btn.disabled = false; toast("Couldn't mark as applied"); }
+}
 async function skipJob(d, undo, btn) {
   try {
     const r = await fetch("/api/skip", { method: "POST", headers: H, body: JSON.stringify({ url: d.url, company: d.company, role: d.role, from: d.from, undo }) });
@@ -617,7 +631,7 @@ function renderOps() {
     </div>
     ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Role</th><th class="col-loc">Location</th><th class="col-date">Posted</th><th></th></tr></thead><tbody>
       ${rows.map((i) => `<tr><td class="company" title="${esc(i.company)}">${esc(i.company)}</td><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a></td><td class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag ok" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag running" style="margin-right:6px">Remote</span>` : ""}${esc(i.location)}</td><td class="small muted col-date" style="white-space:nowrap">${i.posted ? ago(i.posted) : "—"}</td>
-        <td class="acts"><button class="btn sm" data-quick="ops-liveness" data-url="${esc(i.url)}" data-tip="Check it's still accepting applications (free)">${ic("check")}<span class="bl">Still open?</span></button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-tip="AI scores how well this job fits you">${ic("spark")}<span class="bl">Review</span></button> <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-tip="Agent fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-tip="After verifying this job, fill and submit automatically">${ic("check")}<span class="bl">Auto-apply</span></button> ${skipBtn(i.url, i.company, i.role, "ops", true)}</td></tr>`).join("")}
+        <td class="acts"><button class="btn sm" data-quick="ops-liveness" data-url="${esc(i.url)}" data-tip="Check it's still accepting applications (free)">${ic("check")}<span class="bl">Still open?</span></button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-tip="AI scores how well this job fits you">${ic("spark")}<span class="bl">Review</span></button> ${askJobBtn(i.url, i.company, i.role, i.location, true)} <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-tip="Agent fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-tip="After verifying this job, fill and submit automatically">${ic("check")}<span class="bl">Auto-apply</span></button> ${manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true)} ${skipBtn(i.url, i.company, i.role, "ops", true)}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><div class="ic">${ic("inbox")}</div><h3>${o.pipeline.pending ? "No jobs match that filter" : "Your list is empty"}</h3>${o.pipeline.pending ? "Try clearing the search." : "Run “Find new jobs” to fill it."}</div>`}
     ${o.pipeline.pending > o.pipeline.items.length ? `<p class="small muted" style="margin:10px 0 0">Showing the first ${o.pipeline.items.length}. The full list is in <code>career-ops/data/pipeline.md</code>.</p>` : ""}
     ${skippedJobsList("ops")}
@@ -655,7 +669,7 @@ function renderAio() {
             ${r.gaps.length ? `<div class="sl-list gap"><b>Gaps</b><ul>${r.gaps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}</details>` : ""}
         </div>
         <div class="sl-score">${r.score}<small>/100</small></div>
-        <div class="sl-acts">${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}Fill form</button>${skipBtn(r.url, r.company, r.title, "aio")}</div>
+        <div class="sl-acts">${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}${askJobBtn(r.url, r.company, r.title, "", false)}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}Fill form</button>${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : manualApplyBtn(r.url, r.company, r.title, "ai-job-search-manual", "", false)}${skipBtn(r.url, r.company, r.title, "aio")}</div>
       </div>`).join("")}</div>
       ${a.rank.top.length > 10 ? `<div style="text-align:center;margin-top:12px"><button class="btn sm" data-slall="1">${ui.slAll ? "Show top 10" : `Show all ${a.rank.top.length}`}</button></div>` : ""}`
       : `<div class="empty"><div class="ic">${ic("spark")}</div><h3>No shortlist yet</h3>${a.scrape.seen ? `${fmt(a.scrape.seen)} jobs found — rank them to build your shortlist.<div style="margin-top:14px">${actionBtn("aio-rank-ai")}</div>` : `Start with “Find jobs for me”, then “Rank the jobs found”.<div style="margin-top:14px">${actionBtn("aio-scrape-ai")}</div>`}</div>`}
@@ -670,7 +684,7 @@ function renderAio() {
       ${shown.map((j) => `<tr><td class="company" title="${esc(j.company)}">${esc(j.company)}</td><td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></td><td class="loc col-loc" title="${esc(j.location)}">${esc(j.location || "—")}</td>
         <td>${j.score != null ? `<b>${esc(j.score)}/100</b>` : j.fit ? `<span class="tag ${j.fit === "high" ? "ok" : "stopped"}">${esc(FIT_TXT[j.fit] || j.fit)}</span>` : "—"}</td>
         <td class="col-date">${j.tracked && APPLIED_RE.test(j.tracked) ? `<span class="tag ok">Applied</span>` : `<span class="tag ${j.status === "expired" ? "failed" : j.status === "new" ? "running" : "stopped"}">${esc(STATUS_AIO[j.status] || j.status || "—")}</span>`}</td>
-        <td class="acts">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button> <button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> ${skipBtn(j.url, j.company, j.title, "aio", true)}`}</td></tr>`).join("")}
+        <td class="acts">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button> ${askJobBtn(j.url, j.company, j.title, "", true)} <button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> ${manualApplyBtn(j.url, j.company, j.title, "ai-job-search-manual", "", true)} ${skipBtn(j.url, j.company, j.title, "aio", true)}`}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><div class="ic">${ic("search")}</div><h3>${a.scrape.seen ? "No open jobs right now" : "No jobs found yet"}</h3>${a.scrape.seen ? "All the jobs found so far have closed. Run “Find jobs for me” again." : "Run “Find jobs for me” to start."}</div>`}
   </div>
   <section class="grid g2">
@@ -2182,7 +2196,7 @@ function renderProviders() {
         ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th style="text-align:right">Actions</th></tr></thead><tbody>
           ${visibleJobs.map((j) => `<tr>
             <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${esc(j.url)}</div></td>
-            <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button></td>
+            <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> ${askJobBtn(j.url, "", j.title, "", false)} <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button> ${manualApplyBtn(j.url, "", j.title, "scraper-manual", "", false)}</td>
           </tr>`).join("")}
         </tbody></table></div>
         ${jobs.length > 50 ? `<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><span class="small muted">Showing ${visibleJobs.length} of ${jobs.length} scraped job(s).</span><button class="btn sm" data-scrapeall="1">${ui.scrapeAll ? "Show first 50" : `Show all ${jobs.length}`}</button></div>` : ""}` : ""}
@@ -2350,12 +2364,13 @@ function openDialog(a, presetUrl, presetText) {
         <div class="list" id="dlgList">${pickerRows("", sel, a.repo)}</div></div><div class="or">or paste any other job link</div>` : ""}
         <input id="dlgUrl" type="url" placeholder="https://jobs.example.com/123" value="${esc(sel)}" autocomplete="off">`;
     })() : ""}
+    ${a.askBox ? `<div style="margin-top:4px">${presetText ? `<pre class="small" style="margin:0 0 8px;padding:8px 10px;background:var(--bg-muted);border:1px solid var(--line);border-radius:var(--r);white-space:pre-wrap">${esc(presetText)}</pre>` : ""}<label class="lbl" for="dlgAskQ">Question or form field to answer (optional)</label><textarea id="dlgAskQ" rows="3" placeholder="Paste any application question (e.g. Why do you want to work here? / Notice period / System design example)…" style="width:100%;margin-top:4px"></textarea></div>` : ""}
     <div class="err-text" id="dlgErr"></div>
     ${isAi ? chatNote : `<div class="small muted">Free — runs a script on your computer.</div>`}
     </div>
     <div class="dlg-foot">${isAi ? `<span class="tag ai" style="margin-right:auto" title="Change it under “AI model” in the sidebar">${ic("spark")}${esc(runModel(a))}</span>` : ""}<button class="btn" value="cancel">Cancel</button><button class="btn ${isAi ? "ai" : "primary"}" id="dlgGo">${ic(isAi ? "spark" : "arrow")}Start</button></div>`;
   $("#dlg").showModal();
-  (a.input === "url" && !$("#dlgUrl").value ? $("#dlgUrl") : $("#dlgGo")).focus();
+  (a.askBox ? $("#dlgAskQ") : (a.input === "url" && !$("#dlgUrl").value ? $("#dlgUrl") : $("#dlgGo"))).focus();
   if (a.input === "url") {
     $("#dlgList")?.querySelector(".pick.on")?.scrollIntoView({ block: "nearest" });
     $("#dlgList")?.addEventListener("click", (e) => { const b = e.target.closest("[data-pick]"); if (!b) return; $("#dlgUrl").value = b.dataset.pick; $("#dlgErr").textContent = ""; $("#dlgList").querySelectorAll(".pick").forEach((x) => x.classList.toggle("on", x === b)); });
@@ -2365,6 +2380,10 @@ function openDialog(a, presetUrl, presetText) {
   $("#dlgGo").onclick = (e) => {
     e.preventDefault();
     let input = presetText || undefined;
+    if (a.askBox) {
+      const q = ($("#dlgAskQ")?.value || "").trim();
+      input = [presetText, q ? `Question to answer:\n${q}` : ""].filter(Boolean).join("\n\n") || undefined;
+    }
     if (a.input === "url") { input = $("#dlgUrl").value.trim(); if (!/^https?:\/\/\S+$/.test(input)) { $("#dlgErr").textContent = "Please paste a full link starting with https://"; return; } }
     $("#dlg").close();
     start(a, input);
@@ -2748,6 +2767,17 @@ document.addEventListener("click", (e) => {
   }
   const sk = e.target.closest("[data-skip],[data-unskip]");
   if (sk) { sk.disabled = true; skipJob({ ...sk.dataset }, !!sk.dataset.unskip, sk); }
+  const ma = e.target.closest("[data-markapplied]");
+  if (ma) { ma.disabled = true; markApplied({ ...ma.dataset }, ma); return; }
+  const ask = e.target.closest("[data-askjob]");
+  if (ask) {
+    const askAct = ACTIONS.find((x) => x.id === "ops-ask-ai");
+    if (!askAct) return;
+    const d = ask.dataset;
+    const ctx = [d.company || d.role ? `Job: ${[d.company, d.role].filter(Boolean).join(" — ")}` : "", d.url ? `URL: ${d.url}` : "", d.loc ? `Location: ${d.loc}` : ""].filter(Boolean).join("\n");
+    openDialog(askAct, null, ctx);
+    return;
+  }
   const u = e.target.closest("[data-undofact]");
   if (u) {
     fetch("/api/profile/remove", { method: "POST", headers: H, body: JSON.stringify({ id: u.dataset.undofact }) }).then((r) => {
