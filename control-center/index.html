@@ -248,6 +248,7 @@ const ICONS = {
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   file: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/>',
+  sheet: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
 };
@@ -256,7 +257,7 @@ const ic = (n) => `<svg class="i" aria-hidden="true" viewBox="0 0 24 24">${ICONS
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "" };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, editId: null, draft: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -288,8 +289,8 @@ async function markApplied(d, btn) {
     });
     const res = await r.json().catch(() => ({}));
     if (!r.ok) { if (btn) btn.disabled = false; return toast(res.error || "Couldn't mark as applied"); }
-    toast("Marked applied — added to Applications", { label: "View", run: () => go("apps") });
-    await Promise.all([refresh(true), loadTracking()]);
+    toast("Marked applied — added to Applications & Sheet Tracker", { label: "View Sheet", run: () => go("sheet") });
+    await Promise.all([refresh(true), loadTracking(), loadSheet()]);
   } catch { if (btn) btn.disabled = false; toast("Couldn't mark as applied"); }
 }
 async function skipJob(d, undo, btn) {
@@ -359,6 +360,7 @@ function renderNav() {
       items: [
         ["profile", "user", "My profile & CV", PROFILE ? String(PROFILE.facts.length || "") : ""],
         ["apps", "send", "Applications", appsTotal ? String(appsTotal) : ""],
+        ["sheet", "sheet", "Sheet Tracker", SHEET?.rows?.length ? String(SHEET.rows.length) : ""],
       ],
     },
     {
@@ -1600,6 +1602,257 @@ function renderTrackingCard() {
   </section>`;
 }
 const STATUS_TONE = (st) => /offer|hired|accepted/i.test(st) ? "ok" : /interview|responded/i.test(st) ? "running" : /applied/i.test(st) ? "ok" : /reject|discard|skip/i.test(st) ? "failed" : "stopped";
+
+// ---------- Sheet Tracker (15-Column Google Sheet Sync & Export) ----------
+let SHEET = null, sheetLoading = false, sheetSyncing = false;
+const APPS_SCRIPT_SNIPPET = `function doPost(e) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var data = JSON.parse(e.postData.contents);
+  var cols = data.columns || [];
+  if (sheet.getLastRow() === 0 && cols.length) sheet.appendRow(cols);
+  function upsertRow(r) {
+    var vals = r.values || [];
+    var rows = sheet.getDataRange().getValues();
+    var target = -1;
+    for (var i = 1; i < rows.length; i++) {
+      if ((r.url && String(rows[i][10]).trim() === r.url) ||
+          (String(rows[i][0]).trim().toLowerCase() === String(r.company).toLowerCase() &&
+           String(rows[i][1]).trim().toLowerCase() === String(r.role).toLowerCase())) {
+        target = i + 1; break;
+      }
+    }
+    if (target > 0) sheet.getRange(target, 1, 1, vals.length).setValues([vals]);
+    else sheet.appendRow(vals);
+  }
+  if (data.action === "sync_all" && data.rows) data.rows.forEach(upsertRow);
+  else if (data.row) upsertRow(data.row);
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);
+}`;
+
+async function loadSheet() {
+  if (sheetLoading) return;
+  sheetLoading = true;
+  try {
+    const r = await fetch(`/api/sheet?all=${ui.sheet.includePending ? "1" : "0"}`, { headers: H });
+    if (r.ok) SHEET = await r.json();
+  } catch {} finally { sheetLoading = false; }
+  if (page === "sheet") render(true);
+}
+
+async function saveAndSyncSheet() {
+  if (sheetSyncing) return;
+  sheetSyncing = true;
+  const sheetUrl = ($("#shUrlInput")?.value ?? SHEET?.config?.sheetUrl ?? "").trim();
+  const webhookUrl = ($("#shWebhookInput")?.value ?? SHEET?.config?.webhookUrl ?? "").trim();
+  render(true);
+  try {
+    if (sheetUrl || webhookUrl !== undefined) {
+      const cfgRes = await fetch("/api/sheet/config", { method: "POST", headers: H, body: JSON.stringify({ sheetUrl, webhookUrl }) });
+      const cfgData = await cfgRes.json().catch(() => ({}));
+      if (!cfgRes.ok) throw new Error(cfgData.error || "Invalid Sheet settings");
+    }
+    const r = await fetch("/api/sheet/sync", { method: "POST", headers: H, body: JSON.stringify({ sheetUrl }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || `Sync failed (HTTP ${r.status})`);
+    SHEET = { ...(SHEET || {}), config: d.config, rows: d.rows, columns: SHEET?.columns || d.columns };
+    toast(`Synced ${d.imported || 0} row(s) from Google Sheet`);
+    loadTracking();
+  } catch (e) {
+    toast(e?.message || "Google Sheet sync failed");
+  } finally {
+    sheetSyncing = false;
+    render(true);
+  }
+}
+
+async function pushAllToSheet() {
+  try {
+    const r = await fetch("/api/sheet/push-all", { method: "POST", headers: H, body: "{}" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Push failed");
+    await loadSheet();
+    toast(`Pushed ${d.count} row(s) to Google Sheet`);
+  } catch (e) { toast(e?.message || "Push failed"); }
+}
+
+async function updateSheetCell(id, patch) {
+  try {
+    const r = await fetch("/api/sheet/update", { method: "POST", headers: H, body: JSON.stringify({ id: Number(id), ...patch }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Couldn't save sheet cell");
+    await Promise.all([loadSheet(), loadTracking()]);
+    toast("Saved to Sheet Tracker");
+  } catch (e) {
+    toast(e?.message || "Save failed");
+    render(true);
+  }
+}
+
+async function addSheetRow() {
+  const f = ui.sheet.form;
+  const body = {
+    company: ($("#shAddCompany")?.value ?? f.company ?? "").trim(),
+    role: ($("#shAddRole")?.value ?? f.role ?? "").trim(),
+    jdSummary: ($("#shAddJd")?.value ?? f.jdSummary ?? "").trim(),
+    dateApplied: ($("#shAddDate")?.value ?? f.dateApplied ?? "").trim(),
+    status: ($("#shAddStatus")?.value ?? f.status ?? "applied").trim(),
+    referral: ($("#shAddRef")?.value ?? f.referral ?? "No").trim(),
+    referrer: ($("#shAddReferrer")?.value ?? f.referrer ?? "").trim(),
+    locationMode: ($("#shAddLoc")?.value ?? f.locationMode ?? "").trim(),
+    compensation: ($("#shAddCtc")?.value ?? f.compensation ?? "").trim(),
+    nextStepDate: ($("#shAddNext")?.value ?? f.nextStepDate ?? "").trim(),
+    url: ($("#shAddUrl")?.value ?? f.url ?? "").trim(),
+    notes: ($("#shAddNotes")?.value ?? f.notes ?? "").trim(),
+  };
+  if (!body.company && !body.role) return toast("Company Name or Role is required");
+  try {
+    const r = await fetch("/api/sheet/update", { method: "POST", headers: H, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Couldn't add row");
+    ui.sheet.showAdd = false;
+    ui.sheet.form = { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" };
+    await Promise.all([loadSheet(), loadTracking(), refresh(true)]);
+    toast("Added row to Sheet Tracker");
+  } catch (e) { toast(e?.message || "Couldn't add row"); }
+}
+
+async function copySheetTsv() {
+  try {
+    const r = await fetch(`/api/sheet/export?format=tsv&all=${ui.sheet.includePending ? "1" : "0"}`, { headers: H });
+    const txt = await r.text();
+    await navigator.clipboard.writeText(txt);
+    toast("Copied 15-column sheet to clipboard — paste into Google Sheets (A1)");
+  } catch { toast("Clipboard copy failed — use Export CSV instead"); }
+}
+
+function renderSheet() {
+  if (!SHEET && !sheetLoading) loadSheet();
+  const cfg = SHEET?.config || {};
+  const allRows = SHEET?.rows || [];
+  const q = (ui.sheet.q || "").toLowerCase();
+  const stFilter = ui.sheet.status || "all";
+  const rows = allRows.filter((r) => {
+    const stOk = stFilter === "all"
+      ? true
+      : stFilter === "due"
+        ? r.followUpDue
+        : r.statusLower.includes(stFilter);
+    const qOk = !q || `${r.company} ${r.role} ${r.locationMode} ${r.referrer} ${r.notes} ${r.compensation}`.toLowerCase().includes(q);
+    return stOk && qOk;
+  });
+  const countSt = (re) => allRows.filter((r) => re.test(r.statusLower)).length;
+  const dueCount = allRows.filter((r) => r.followUpDue).length;
+  const filters = [
+    ["all", `All (${allRows.length})`],
+    ["applied", `Applied (${countSt(/applied|submitted/)})`],
+    ["interview", `Interview (${countSt(/interview|assessment/)})`],
+    ["offer", `Offer (${countSt(/offer|hired|accepted/)})`],
+    ["rejected", `Rejected (${countSt(/reject|closed/)})`],
+    ["due", `Follow-up due (${dueCount})`],
+  ];
+  return `
+  <div class="topbar">
+    <div>
+      <h1>Sheet Tracker</h1>
+      <p class="lead">Holds all 15 columns from your Google Sheet in SQLite and syncs automatically whenever you apply or update an application.</p>
+    </div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn sm" id="shToggleCfg">${ic("globe")}Google Sheet Sync</button>
+      <button class="btn sm" id="shCopyTsv">${ic("file")}Copy for Sheets</button>
+      <a class="btn sm" href="/api/sheet/export?format=csv&all=${ui.sheet.includePending ? "1" : "0"}&token=${TOKEN}" download="job-applications-sheet.csv">${ic("arrow")}Export CSV</a>
+      <button class="btn sm primary" id="shToggleAdd">${ic("plus")}${ui.sheet.showAdd ? "Close" : "Add Row"}</button>
+    </div>
+  </div>
+  <section class="grid g4">
+    ${stat("sheet", "Sheet Rows", fmt(allRows.length), cfg.lastSyncAt ? `Sheet synced ${ago(cfg.lastSyncAt)}` : "Ready to sync")}
+    ${stat("send", "Applied", fmt(countSt(/applied|submitted/)), "Tracked across sheet & tools")}
+    ${stat("spark", "Interviews / Offers", fmt(countSt(/interview|assessment|offer|hired|accepted/)), "Active pipeline stages")}
+    ${stat("pulse", "Follow-Up Due", fmt(dueCount), "Applied 7+ days ago, not followed up")}
+  </section>
+  <div class="card" style="margin-top:16px">
+    <div class="card-head">
+      <div>
+        <b>Google Sheet Connection</b>
+        <div class="small muted">${cfg.editUrl ? `<a href="${esc(cfg.editUrl)}" target="_blank" rel="noopener">Open connected Google Sheet ↗</a>` : "No sheet linked"} · ${cfg.webhookUrl ? "2-way auto-push enabled" : "Read-only CSV pull + 1-click Export CSV / Copy TSV"}</div>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn sm primary" id="shSyncBtn" ${sheetSyncing ? "disabled" : ""}>${ic("arrow")}${sheetSyncing ? "Syncing…" : "Sync from Google Sheet"}</button>
+        ${cfg.webhookUrl ? `<button class="btn sm" id="shPushBtn">Push All to Sheet</button>` : ""}
+      </div>
+    </div>
+    ${cfg.lastSyncError ? `<p class="small" style="color:var(--bad);margin:8px 0 0">${esc(cfg.lastSyncError)}</p>` : ""}
+    ${cfg.lastPushError ? `<p class="small" style="color:var(--bad);margin:4px 0 0">Webhook push warning: ${esc(cfg.lastPushError)}</p>` : ""}
+    ${ui.sheet.showConfig ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--hairline)">
+      <div class="grid g2" style="gap:10px">
+        <label class="field"><span class="lbl">Google Sheet URL (Anyone with link can view)</span><input id="shUrlInput" type="url" value="${esc(cfg.sheetUrl || "")}" placeholder="https://docs.google.com/spreadsheets/d/.../edit"></label>
+        <label class="field"><span class="lbl">Optional: Apps Script Web App URL (for live auto-push back to Sheet)</span><input id="shWebhookInput" type="url" value="${esc(cfg.webhookUrl || "")}" placeholder="https://script.google.com/macros/s/.../exec"></label>
+      </div>
+      <details style="margin-top:10px">
+        <summary class="small muted" style="cursor:pointer">How to enable automatic live push to your Google Sheet (free, ~30 sec)</summary>
+        <p class="small muted" style="margin:6px 0">In your Google Sheet, click <b>Extensions → Apps Script</b>, paste this snippet, click <b>Deploy → New deployment → Web app</b> (Execute as: Me, Who has access: Anyone), then paste the Web App URL above:</p>
+        <pre class="small" style="background:var(--subtle);border:1px solid var(--hairline);border-radius:var(--r-6);padding:8px;overflow:auto">${esc(APPS_SCRIPT_SNIPPET)}</pre>
+        <button type="button" class="btn sm" id="shCopyScript" style="margin-top:6px">Copy Apps Script</button>
+      </details>
+    </div>` : ""}
+  </div>
+  ${ui.sheet.showAdd ? `<div class="card" style="margin-top:16px">
+    <div class="card-head"><b>Add Application Row</b></div>
+    <div class="grid g3" style="gap:8px;margin-top:10px">
+      <input id="shAddCompany" value="${esc(ui.sheet.form.company)}" placeholder="Company Name *">
+      <input id="shAddRole" value="${esc(ui.sheet.form.role)}" placeholder="Role *">
+      <input id="shAddDate" type="date" value="${esc(ui.sheet.form.dateApplied)}">
+      <select id="shAddStatus">${["applied", "interview", "offer", "rejected", "pending", "skipped"].map((s) => `<option value="${s}" ${ui.sheet.form.status === s ? "selected" : ""}>${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select>
+      <select id="shAddRef"><option value="No" ${ui.sheet.form.referral !== "Yes" ? "selected" : ""}>Referral: No</option><option value="Yes" ${ui.sheet.form.referral === "Yes" ? "selected" : ""}>Referral: Yes</option></select>
+      <input id="shAddReferrer" value="${esc(ui.sheet.form.referrer)}" placeholder="Referrer Name & Contact">
+      <input id="shAddLoc" value="${esc(ui.sheet.form.locationMode)}" placeholder="Location / Mode (e.g. Bengaluru · Hybrid)">
+      <input id="shAddCtc" value="${esc(ui.sheet.form.compensation)}" placeholder="Compensation / CTC">
+      <input id="shAddNext" value="${esc(ui.sheet.form.nextStepDate)}" placeholder="Next Step / Follow-Up Date">
+      <input id="shAddJd" value="${esc(ui.sheet.form.jdSummary)}" placeholder="JD Link / Summary">
+      <input id="shAddUrl" value="${esc(ui.sheet.form.url)}" placeholder="Application URL">
+      <input id="shAddNotes" value="${esc(ui.sheet.form.notes)}" placeholder="Notes">
+    </div>
+    <div class="row" style="gap:8px;margin-top:10px"><button class="btn sm primary" id="shAddSave">Save Row</button><button class="btn sm" id="shAddCancel">Cancel</button></div>
+  </div>` : ""}
+  <div class="card" style="margin-top:16px">
+    <div class="toolbar">
+      <label class="search">${ic("search")}<input id="shQ" placeholder="Search company, role, location, referrer, notes…" value="${esc(ui.sheet.q)}" autocomplete="off"></label>
+      <div class="seg">${filters.map(([k, l]) => `<button data-shfilter="${k}" class="${stFilter === k ? "on" : ""}">${l}</button>`).join("")}</div>
+      <label class="small" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="shIncludePending" ${ui.sheet.includePending ? "checked" : ""}> Include unapplied queue</label>
+    </div>
+    ${rows.length ? `<div class="table-wrap" style="overflow-x:auto"><table>
+      <thead><tr>
+        <th>Company Name</th><th>Role</th><th>JD Link / Summary</th><th>Date Applied</th><th>Status</th>
+        <th>Referral (Yes/No)</th><th>Referrer Name &amp; Contact</th><th>Location / Mode</th><th>Compensation / CTC</th>
+        <th>Next Step / Follow-Up Date</th><th>Application URL</th><th>Notes</th><th>Follow-Up Done</th>
+        <th>Days Since Applied</th><th>Action / Alert</th><th></th>
+      </tr></thead>
+      <tbody>
+        ${rows.map((r) => {
+          const editing = ui.sheet.editId === r.id;
+          const d = editing ? ui.sheet.draft : r;
+          return `<tr>
+            <td style="min-width:130px">${editing ? `<input data-shd="company" value="${esc(d.company)}" style="min-width:120px">` : `<b>${esc(r.company)}</b>`}</td>
+            <td style="min-width:200px">${editing ? `<input data-shd="role" value="${esc(d.role)}" style="min-width:160px">` : esc(r.role)}</td>
+            <td style="max-width:180px">${editing ? `<input data-shd="jdSummary" value="${esc(d.jdSummary)}" style="min-width:140px">` : (/^https?:\/\//i.test(r.jdSummary) ? `<a href="${esc(r.jdSummary)}" target="_blank" rel="noopener">JD link ↗</a>` : `<span class="small muted">${esc(r.jdSummary || "—")}</span>`)}</td>
+            <td style="white-space:nowrap">${editing ? `<input type="date" data-shd="dateApplied" value="${esc(d.dateApplied)}">` : `<span class="small">${esc(r.dateApplied || "—")}</span>`}</td>
+            <td><select data-shstatus="${r.id}" aria-label="Status for ${esc(r.company)}">${["applied", "interview", "offer", "rejected", "pending", "reviewed", "skipped"].map((s) => `<option value="${s}" ${r.statusLower === s ? "selected" : ""}>${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select></td>
+            <td><select data-shref="${r.id}" aria-label="Referral for ${esc(r.company)}"><option value="No" ${r.referral !== "Yes" ? "selected" : ""}>No</option><option value="Yes" ${r.referral === "Yes" ? "selected" : ""}>Yes</option></select></td>
+            <td>${editing ? `<input data-shd="referrer" value="${esc(d.referrer)}" style="min-width:130px">` : `<span class="small">${esc(r.referrer || "—")}</span>`}</td>
+            <td>${editing ? `<input data-shd="locationMode" value="${esc(d.locationMode)}" style="min-width:120px">` : `<span class="small">${esc(r.locationMode || "—")}</span>`}</td>
+            <td>${editing ? `<input data-shd="compensation" value="${esc(d.compensation)}" style="min-width:100px">` : `<span class="small">${esc(r.compensation || "—")}</span>`}</td>
+            <td>${editing ? `<input data-shd="nextStepDate" value="${esc(d.nextStepDate)}" style="min-width:110px">` : `<span class="small">${esc(r.nextStepDate || "—")}</span>`}</td>
+            <td style="max-width:180px">${editing ? `<input data-shd="url" value="${esc(d.url)}" style="min-width:140px">` : (r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">Apply link ↗</a>` : `<span class="small muted">—</span>`)}</td>
+            <td style="max-width:200px">${editing ? `<input data-shd="notes" value="${esc(d.notes)}" style="min-width:150px">` : `<span class="small muted">${esc(r.notes || "—")}</span>`}</td>
+            <td style="text-align:center"><input type="checkbox" data-shdone="${r.id}" ${r.followUpDone ? "checked" : ""} aria-label="Follow-up done for ${esc(r.company)}"></td>
+            <td style="white-space:nowrap">${r.daysSince === "" ? "—" : `${r.daysSince}d`}</td>
+            <td><span class="tag ${r.followUpDue ? "stopping" : r.followUpDone ? "ok" : STATUS_TONE(r.statusLower)}">${esc(r.actionAlert || "—")}</span></td>
+            <td class="acts">${editing ? `<button class="btn sm primary" data-shsave="${r.id}">Save</button> <button class="btn sm" data-shcancel="1">Cancel</button>` : `<button class="btn sm" data-shedit="${r.id}">${ic("edit")}Edit</button>`}</td>
+          </tr>`;
+        }).join("")}
+      </tbody>
+    </table></div>` : `<div class="empty"><div class="ic">${ic("sheet")}</div><h3>No rows in Sheet Tracker yet</h3>Click <b>Sync from Google Sheet</b> above or mark any job as applied.</div>`}
+  </div>`;
+}
 function renderApps() {
   const all = [...STATE.repos.ops.tracker.rows, ...STATE.repos.aio.tracker.rows].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   const applied = all.filter((r) => APPLIED_RE.test(r.status || ""));
@@ -2351,8 +2604,8 @@ function render(force = false) {
   renderNav();
   // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
   const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
-  // Profile, apps, usage, providers, and settings pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
-  if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "usage" || page === "providers" || page === "settings") && renderedPage === page))) {
+  // Profile, apps, sheet, usage, providers, and settings pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
+  if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "sheet" || page === "usage" || page === "providers" || page === "settings") && renderedPage === page))) {
     tickDurations();
     return;
   }
@@ -2360,7 +2613,7 @@ function render(force = false) {
   lastSig = sig;
   const focusId = document.activeElement?.id, caret = document.activeElement?.selectionStart, caretEnd = document.activeElement?.selectionEnd;
   const scrolls = [...document.querySelectorAll(".table-wrap")].map((e) => e.scrollTop);
-  $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "settings" ? renderSettings() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "activity" ? renderActivity() : renderOverview();
+  $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "settings" ? renderSettings() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "sheet" ? renderSheet() : page === "activity" ? renderActivity() : renderOverview();
   [...document.querySelectorAll(".table-wrap")].forEach((e, i) => (e.scrollTop = scrolls[i] || 0));
   if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); try { el.setSelectionRange(caret, caretEnd ?? caret); } catch {} } }
 }
@@ -2730,6 +2983,8 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "toolsUsajobsKey") ui.toolsUsajobsKey = e.target.value;
   if (e.target.id === "toolsUsajobsEmail") ui.toolsUsajobsEmail = e.target.value;
   if (e.target.id === "toolsFreehireUrl") ui.toolsFreehireUrl = e.target.value;
+  if (e.target.id === "shQ") { ui.sheet.q = e.target.value; render(true); }
+  if (e.target.dataset?.shd && ui.sheet.editId) { ui.sheet.draft[e.target.dataset.shd] = e.target.value; }
   if (e.target.id === "toolsFreehireToken") ui.toolsFreehireToken = e.target.value;
   if (coverState) {
     if (e.target.id === "clUrl") coverState.url = e.target.value;
@@ -2767,6 +3022,10 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "toolsProvider") ui.toolsProvider = e.target.value;
   if (e.target.id === "toolsEngine") ui.toolsEngine = e.target.value;
   if (e.target.id === "toolsTelemetry") ui.toolsTelemetry = e.target.checked;
+  if (e.target.id === "shIncludePending") { ui.sheet.includePending = e.target.checked; loadSheet(); }
+  if (e.target.dataset?.shstatus) updateSheetCell(e.target.dataset.shstatus, { status: e.target.value });
+  if (e.target.dataset?.shref) updateSheetCell(e.target.dataset.shref, { referral: e.target.value });
+  if (e.target.dataset?.shdone) updateSheetCell(e.target.dataset.shdone, { followUpDone: e.target.checked });
   if (e.target.dataset?.pf) ui.pf[e.target.dataset.pf] = e.target.value;
 });
 document.addEventListener("click", (e) => {
@@ -2821,6 +3080,29 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#opsShortlistClear")) {
     fetch("/api/ops-shortlist/clear", { method: "POST", headers: H, body: "{}" })
       .then(() => { toast("Shortlist cleared"); refresh(true); });
+  }
+  if (e.target.closest("#shToggleCfg")) { ui.sheet.showConfig = !ui.sheet.showConfig; render(true); }
+  if (e.target.closest("#shSyncBtn")) saveAndSyncSheet();
+  if (e.target.closest("#shPushBtn")) pushAllToSheet();
+  if (e.target.closest("#shCopyTsv")) copySheetTsv();
+  if (e.target.closest("#shCopyScript")) navigator.clipboard?.writeText(APPS_SCRIPT_SNIPPET).then(() => toast("Copied Apps Script snippet")).catch(() => toast("Copy failed — select manually"));
+  if (e.target.closest("#shToggleAdd")) { ui.sheet.showAdd = !ui.sheet.showAdd; render(true); }
+  if (e.target.closest("#shAddCancel")) { ui.sheet.showAdd = false; render(true); }
+  if (e.target.closest("#shAddSave")) addSheetRow();
+  const shF = e.target.closest("[data-shfilter]");
+  if (shF) { ui.sheet.status = shF.dataset.shfilter; render(true); }
+  const shE = e.target.closest("[data-shedit]");
+  if (shE) {
+    const row = (SHEET?.rows || []).find((x) => String(x.id) === String(shE.dataset.shedit));
+    if (row) { ui.sheet.editId = row.id; ui.sheet.draft = { ...row }; render(true); }
+  }
+  if (e.target.closest("[data-shcancel]")) { ui.sheet.editId = null; ui.sheet.draft = {}; render(true); }
+  const shS = e.target.closest("[data-shsave]");
+  if (shS) {
+    const id = shS.dataset.shsave;
+    const patch = { ...ui.sheet.draft };
+    ui.sheet.editId = null; ui.sheet.draft = {};
+    updateSheetCell(id, patch);
   }
   if (e.target.closest("#baseResAtsBtn")) runAtsCheck();
   if (e.target.closest("#trackSyncBtn")) syncTracking();
@@ -2970,6 +3252,7 @@ async function refresh(eager = false) {
   await refresh();
   loadProfile();
   loadTracking();
+  loadSheet();
   setInterval(refresh, 3000);
 })();
 </script>

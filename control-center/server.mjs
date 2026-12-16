@@ -50,7 +50,107 @@ import {
   mdTableRows,
   splitMdRow,
   TRACKER_ALIASES,
+  DEFAULT_GOOGLE_SHEET_URL,
+  SHEET_COLUMNS,
+  extractGoogleSheetInfo,
+  sheetRowFromApp,
+  listSheetRows,
+  updateSheetRow,
+  importGoogleSheetCsv,
+  serializeSheetCsv,
+  serializeSheetTsv,
 } from "../lib/tracking-db.mjs";
+
+function getSheetConfig() {
+  const saved = getSetting("google_sheet_config", null) || {};
+  const sheetUrl = String(saved.sheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+  const info = extractGoogleSheetInfo(sheetUrl);
+  return {
+    sheetUrl,
+    sheetId: info?.sheetId || "",
+    gid: info?.gid || "",
+    editUrl: info?.editUrl || "",
+    csvExportUrl: info?.csvExportUrl || "",
+    webhookUrl: String(saved.webhookUrl || "").trim(),
+    lastSyncAt: saved.lastSyncAt || null,
+    lastSyncCount: saved.lastSyncCount ?? null,
+    lastSyncError: saved.lastSyncError || null,
+    lastPushAt: saved.lastPushAt || null,
+    lastPushError: saved.lastPushError || null,
+  };
+}
+
+function saveSheetConfig(patch = {}) {
+  const cur = getSetting("google_sheet_config", null) || {};
+  const next = { ...cur, ...patch };
+  setSetting("google_sheet_config", next);
+  return getSheetConfig();
+}
+
+async function syncGoogleSheet(overrideUrl) {
+  const cur = getSheetConfig();
+  const targetUrl = String(overrideUrl || cur.sheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+  const info = extractGoogleSheetInfo(targetUrl);
+  if (!info) throw new Error("Valid Google Sheets https://docs.google.com/spreadsheets/d/... URL required");
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 12000);
+  let res, text;
+  try {
+    res = await fetch(info.csvExportUrl, {
+      redirect: "follow",
+      signal: ac.signal,
+      headers: { Accept: "text/csv,text/plain,*/*" },
+    });
+    text = await res.text();
+  } catch (e) {
+    saveSheetConfig({ sheetUrl: targetUrl, lastSyncError: e?.message || "Failed to fetch Google Sheet" });
+    throw new Error(`Could not fetch Google Sheet: ${e?.message || e}`);
+  } finally {
+    clearTimeout(t);
+  }
+  const ctype = String(res.headers.get("content-type") || "").toLowerCase();
+  if (!res.ok || ctype.includes("text/html") || /^\s*<!doctype\s+html/i.test(text)) {
+    const errMsg = "Sheet is private or requires Google login — set Share to 'Anyone with the link can view' to pull live CSV.";
+    saveSheetConfig({ sheetUrl: targetUrl, lastSyncError: errMsg });
+    throw new Error(errMsg);
+  }
+  const stats = importGoogleSheetCsv(text, { normUrlFn: normUrl });
+  const cfg = saveSheetConfig({
+    sheetUrl: targetUrl,
+    lastSyncAt: new Date().toISOString(),
+    lastSyncCount: stats.imported,
+    lastSyncError: null,
+  });
+  return { ...stats, config: cfg };
+}
+
+async function pushSheetWebhook(payload) {
+  const cfg = getSheetConfig();
+  if (!cfg.webhookUrl) return { skipped: true };
+  let parsed;
+  try {
+    parsed = new URL(cfg.webhookUrl);
+  } catch { return { skipped: true }; }
+  if (parsed.protocol !== "https:") return { skipped: true };
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), 10000);
+  try {
+    const res = await fetch(cfg.webhookUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: ac.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    saveSheetConfig({ lastPushAt: new Date().toISOString(), lastPushError: null });
+    return { ok: true };
+  } catch (e) {
+    saveSheetConfig({ lastPushError: e?.message || "Webhook push failed" });
+    return { ok: false, error: e?.message || String(e) };
+  } finally {
+    clearTimeout(t);
+  }
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -2934,6 +3034,7 @@ const server = http.createServer(async (req, res) => {
           location: b.location || "",
           notes: b.notes || "",
         });
+        pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row: sheetRowFromApp(application) }).catch(() => {});
         return json(res, 200, { ok: true, application });
       } catch (e) {
         return json(res, e?.statusCode || 400, { error: e.message });
@@ -2947,10 +3048,135 @@ const server = http.createServer(async (req, res) => {
       if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
       try {
         const application = updateApplicationStatus(b.id, { status: b.status, notes: b.notes });
+        pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row: sheetRowFromApp(application) }).catch(() => {});
         return json(res, 200, { ok: true, application });
       } catch (e) {
         return json(res, e?.statusCode || 400, { error: e.message });
       }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/sheet") {
+      try {
+        const includePending = url.searchParams.get("all") === "1";
+        return json(res, 200, {
+          config: getSheetConfig(),
+          columns: SHEET_COLUMNS,
+          rows: listSheetRows({ includePending }),
+        });
+      } catch (e) {
+        return json(res, 500, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sheet/config") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        const patch = {};
+        if (b.sheetUrl !== undefined) {
+          const rawUrl = String(b.sheetUrl || "").trim() || DEFAULT_GOOGLE_SHEET_URL;
+          if (!extractGoogleSheetInfo(rawUrl)) return json(res, 400, { error: "Valid Google Sheets URL required" });
+          patch.sheetUrl = rawUrl;
+        }
+        if (b.webhookUrl !== undefined) {
+          const wh = String(b.webhookUrl || "").trim();
+          if (wh) {
+            try {
+              const u = new URL(wh);
+              if (u.protocol !== "https:") throw 0;
+            } catch { return json(res, 400, { error: "Apps Script webhook URL must start with https://" }); }
+          }
+          patch.webhookUrl = wh;
+        }
+        return json(res, 200, { ok: true, config: saveSheetConfig(patch) });
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sheet/sync") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (b !== null && b !== undefined && !isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        const resSync = await syncGoogleSheet(b?.sheetUrl);
+        return json(res, 200, { ok: true, ...resSync, rows: listSheetRows() });
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sheet/update") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        let row;
+        if (b.id) {
+          row = updateSheetRow(b.id, b);
+        } else {
+          if (!String(b.company || "").trim() && !String(b.role || "").trim()) {
+            return json(res, 400, { error: "Company Name or Role is required" });
+          }
+          const rawUrl = String(b.url || "").trim();
+          const app = upsertApplication({
+            company: b.company,
+            role: b.role,
+            url: rawUrl,
+            normUrl: rawUrl ? normUrl(rawUrl) : "",
+            source: "manual",
+            status: String(b.status || "applied").toLowerCase(),
+            location: String(b.locationMode || ""),
+            workMode: String(b.locationMode || ""),
+            jdSummary: String(b.jdSummary || ""),
+            referral: String(b.referral || "No"),
+            referrer: String(b.referrer || ""),
+            compensation: String(b.compensation || ""),
+            nextStepDate: String(b.nextStepDate || ""),
+            notes: String(b.notes || ""),
+            appliedAt: b.dateApplied || null,
+            followUpDone: b.followUpDone,
+          });
+          row = sheetRowFromApp(app);
+        }
+        pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row }).catch(() => {});
+        return json(res, 200, { ok: true, row });
+      } catch (e) {
+        return json(res, e?.statusCode || 400, { error: e.message });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sheet/push-all") {
+      const cfg = getSheetConfig();
+      if (!cfg.webhookUrl) return json(res, 400, { error: "Add an Apps Script Web App URL first to push automatically to Google Sheets." });
+      const rows = listSheetRows();
+      const pushed = await pushSheetWebhook({ action: "sync_all", columns: SHEET_COLUMNS, rows });
+      if (!pushed.ok) return json(res, 502, { error: pushed.error || "Push failed" });
+      return json(res, 200, { ok: true, count: rows.length, config: getSheetConfig() });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/sheet/export") {
+      const format = (url.searchParams.get("format") || "csv").toLowerCase();
+      const includePending = url.searchParams.get("all") === "1";
+      const rows = listSheetRows({ includePending });
+      if (format === "tsv") {
+        res.writeHead(200, {
+          "content-type": "text/tab-separated-values; charset=utf-8",
+          "content-disposition": 'attachment; filename="job-applications-sheet.tsv"',
+          "cache-control": "no-store",
+        });
+        return res.end(serializeSheetTsv(rows));
+      }
+      res.writeHead(200, {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": 'attachment; filename="job-applications-sheet.csv"',
+        "cache-control": "no-store",
+      });
+      return res.end(serializeSheetCsv(rows));
     }
 
     if (req.method === "POST" && url.pathname === "/api/tracking/resume") {
@@ -3533,6 +3759,7 @@ const server = http.createServer(async (req, res) => {
             }
           } catch {}
         }
+        pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row: sheetRowFromApp(application) }).catch(() => {});
         return json(res, 200, { ok: true, application });
       } catch (e) {
         return json(res, e?.statusCode || 400, { error: e.message });
@@ -3665,5 +3892,9 @@ server.listen(PORT, HOST, () => {
     if ((fcfg.mode === "local" || fcfg.mode === "auto") && findFirecrawlLocalBin()) {
       ensureFirecrawlLocalRunning({ localUrl: fcfg.localUrl }).catch(() => {});
     }
+  } catch {}
+  try {
+    const scfg = getSetting("google_sheet_config", null);
+    if (!scfg?.lastSyncAt) syncGoogleSheet().catch(() => {});
   } catch {}
 });
