@@ -103,7 +103,7 @@ function applyToolsConfigUi(d = TOOLS_CFG) {
   toolsCfgSynced = d;
   if (c.agentProvider !== undefined) ui.toolsProvider = c.agentProvider || "agy";
   if (c.browserEngine !== undefined) ui.toolsEngine = c.browserEngine || "chrome";
-  ui.toolsTelemetry = c.lightpandaTelemetry !== false;
+  ui.toolsTelemetry = Boolean(c.lightpandaTelemetry);
   ui.toolsUsajobsEmail = c.usajobsEmail ?? "";
   ui.toolsFreehireUrl = c.freehireUrl ?? "https://freehire.me";
 }
@@ -257,7 +257,7 @@ const ic = (n) => `<svg class="i" aria-hidden="true" viewBox="0 0 24 24">${ICONS
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", opsAddUrl: "", opsAdding: false, opsLastAdded: null, aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, editId: null, draft: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", opsLimit: 60, opsAddUrl: "", opsAdding: false, opsLastAdded: null, aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: false, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, editId: null, draft: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -278,9 +278,9 @@ function toast(msg, act) {
 }
 // Skip a job: it leaves the shortlist, the found/waiting lists and the job picker. Undo from the toast or the Skipped list.
 const skipAttrs = (url, company, role, from) => `data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-from="${from}"`;
-const skipBtn = (url, company, role, from, compact) => `<button class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip this job" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}${compact ? "" : `<span class="bl">Skip</span>`}</button>`;
-const manualApplyBtn = (url, company, role, source, loc, compact) => `<button class="btn sm" data-markapplied="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-source="${esc(source)}" data-loc="${esc(loc || "")}" data-tip="Tick if you applied manually — adds to Applications tracking list">${ic("check")}${compact ? `<span class="bl">Applied</span>` : "Mark applied"}</button>`;
-const askJobBtn = (url, company, role, loc, compact) => `<button class="btn sm ai" data-askjob="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-loc="${esc(loc || "")}" data-tip="Ask AI to answer application questions for this job">${ic("spark")}${compact ? `<span class="bl">Ask AI</span>` : "Ask AI"}</button>`;
+const skipBtn = (url, company, role, from, compact) => `<button class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip this job" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}<span class="bl">Skip</span></button>`;
+const manualApplyBtn = (url, company, role, source, loc, compact) => `<button class="btn sm" data-markapplied="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-source="${esc(source)}" data-loc="${esc(loc || "")}" aria-label="Mark as applied" data-tip="Tick if you applied manually — adds to Applications tracking list">${ic("check")}${compact ? `<span class="bl">Applied</span>` : "Mark applied"}</button>`;
+const askJobBtn = (url, company, role, loc, compact) => `<button class="btn sm ai" data-askjob="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-loc="${esc(loc || "")}" aria-label="Ask AI about this job" data-tip="Ask AI to answer application questions for this job">${ic("spark")}${compact ? `<span class="bl">Ask AI</span>` : "Ask AI"}</button>`;
 async function markApplied(d, btn) {
   try {
     const r = await fetch("/api/manual-apply", {
@@ -341,7 +341,7 @@ function activeStages() {
 function renderNav() {
   const s = STATE?.repos;
   const busy = running().length + externalScripts().length;
-  const appsTotal = s ? appliedCount(s.ops.tracker) + appliedCount(s.aio.tracker) : 0;
+  const appsTotal = appliedTotal();
   const groups = [
     {
       label: "Workspace",
@@ -468,6 +468,29 @@ const INDIA_RE = /\b(india|bengaluru|bangalore|pune|hyderabad|gurugram|gurgaon|n
 const REGION_RANK = { india: 0, remote: 1, abroad: 2 };
 const regionOf = (loc = "", explicit) => (explicit && explicit in REGION_RANK) ? explicit : (INDIA_RE.test(loc) ? "india" : /remote|anywhere|worldwide/i.test(loc) ? "remote" : "abroad");
 const appliedCount = (t) => Object.entries(t.byStatus).filter(([k]) => APPLIED_RE.test(k)).reduce((n, [, v]) => n + v, 0);
+// SQLite / Sheet tracker records are the source of truth for applications logged in the dashboard.
+// STATE.tracking is populated by /api/state when available; TRACKING is the /api/tracking payload.
+const trackingApps = () => {
+  const t = STATE?.tracking;
+  const list = Array.isArray(t) ? t : (t?.applications || t?.rows || null);
+  return list || TRACKING?.applications || [];
+};
+const trackedStatusCount = (re) => {
+  const fromTracking = trackingApps().filter((a) => re.test(String(a.status || ""))).length;
+  const t = STATE?.tracking;
+  let fromSummary = 0;
+  if (t && !Array.isArray(t) && !t.applications && !t.rows) {
+    for (const [k, v] of Object.entries(t)) {
+      if (k !== "total" && k !== "latestAppliedAt" && typeof v === "number" && re.test(k)) fromSummary += v;
+    }
+  }
+  const fromSheet = (SHEET?.rows || []).filter((r) => re.test(String(r.status || r.statusLower || ""))).length;
+  return Math.max(fromTracking, fromSummary, fromSheet);
+};
+const appliedTotal = () => {
+  const toolApplied = STATE ? appliedCount(STATE.repos.ops.tracker) + appliedCount(STATE.repos.aio.tracker) : 0;
+  return Math.max(toolApplied, trackedStatusCount(APPLIED_RE));
+};
 
 // ---------- Overview ----------
 function nextStep() {
@@ -507,8 +530,9 @@ function actionBtn(id) {
 
 function journey() {
   const o = STATE.repos.ops, a = STATE.repos.aio, act = activeStages();
-  const applied = appliedCount(o.tracker) + appliedCount(a.tracker);
-  const interviews = [...Object.entries(o.tracker.byStatus), ...Object.entries(a.tracker.byStatus)].filter(([k]) => /interview|offer/i.test(k)).reduce((s, [, v]) => s + v, 0);
+  const applied = appliedTotal();
+  const toolInterviews = [...Object.entries(o.tracker.byStatus), ...Object.entries(a.tracker.byStatus)].filter(([k]) => /interview|offer/i.test(k)).reduce((s, [, v]) => s + v, 0);
+  const interviews = Math.max(toolInterviews, trackedStatusCount(/interview|offer/i));
   const steps = [
     { n: 1, name: "Search", num: o.scan.historyRows + a.scrape.seen, what: "jobs looked at", live: act.has("ops:scan") || act.has("aio:scrape") },
     { n: 2, name: "Shortlist", num: o.pipeline.pending + a.scrape.jobs.filter((j) => j.status !== "expired").length, what: "matched your titles", live: false },
@@ -581,7 +605,7 @@ function scanRunsCard() {
 
 function renderOverview() {
   const o = STATE.repos.ops, a = STATE.repos.aio, n = nextStep();
-  const applied = appliedCount(o.tracker) + appliedCount(a.tracker);
+  const applied = appliedTotal();
   return `
   <div class="topbar"><div><h1>Your job search at a glance</h1><p class="lead">Both tools in one place: what they've found, what's running, and what to do next.</p></div></div>
   <div class="hero">${statusCard()}
@@ -683,6 +707,9 @@ function renderOps() {
   const q = ui.opsFilter.toLowerCase();
   const days = { all: Infinity, week: 7, month: 28 }[ui.opsFresh];
   const rows = o.pipeline.items.filter((i) => (!q || `${i.company} ${i.role} ${i.location}`.toLowerCase().includes(q)) && (days === Infinity || (i.posted && (Date.now() - Date.parse(i.posted)) / 864e5 <= days)) && (ui.opsWhere === "all" || i.region === ui.opsWhere));
+  const opsLimit = Number(ui.opsLimit) || 60;
+  const visibleRows = rows.slice(0, opsLimit);
+  const opsRemaining = rows.length - visibleRows.length;
   const rc = o.pipeline.byRegion || {};
   return `
   <div class="topbar"><div><h1>career-ops</h1><p class="lead">Searches company job boards for free, keeps a list of jobs that match your titles, and uses AI to score each one against your CV.</p></div>
@@ -711,9 +738,13 @@ function renderOps() {
       <div class="seg">${[["all", "Any time"], ["week", "This week"], ["month", "This month"]].map(([k, l]) => `<button data-fresh="${k}" class="${ui.opsFresh === k ? "on" : ""}">${l}</button>`).join("")}</div>
     </div>
     ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Company</th><th>Role</th><th class="col-loc">Location</th><th class="col-date">Posted</th><th></th></tr></thead><tbody>
-      ${rows.map((i) => `<tr><td class="company" title="${esc(i.company)}">${esc(i.company)}</td><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a></td><td class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag ok" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag running" style="margin-right:6px">Remote</span>` : ""}${esc(i.location)}</td><td class="small muted col-date" style="white-space:nowrap">${i.posted ? ago(i.posted) : "—"}</td>
+      ${visibleRows.map((i) => `<tr><td class="company" title="${esc(i.company)}">${esc(i.company)}</td><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a></td><td class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag ok" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag running" style="margin-right:6px">Remote</span>` : ""}${esc(i.location)}</td><td class="small muted col-date" style="white-space:nowrap">${i.posted ? ago(i.posted) : "—"}</td>
         <td class="acts"><button class="btn sm" data-quick="ops-liveness" data-url="${esc(i.url)}" data-tip="Check it's still accepting applications (free)">${ic("check")}<span class="bl">Still open?</span></button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-tip="AI scores how well this job fits you">${ic("spark")}<span class="bl">Review</span></button> ${askJobBtn(i.url, i.company, i.role, i.location, true)} <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-tip="Agent fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-tip="After verifying this job, fill and submit automatically">${ic("check")}<span class="bl">Auto-apply</span></button> ${manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true)} ${skipBtn(i.url, i.company, i.role, "ops", true)}</td></tr>`).join("")}
-      </tbody></table></div>` : `<div class="empty"><div class="ic">${ic("inbox")}</div><h3>${o.pipeline.pending ? "No jobs match that filter" : "Your list is empty"}</h3>${o.pipeline.pending ? "Try clearing the search." : "Run “Find new jobs” to fill it."}</div>`}
+      </tbody></table></div>
+      ${opsRemaining > 0 ? `<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px">
+        <span class="small muted">Showing ${fmt(visibleRows.length)} of ${fmt(rows.length)} pending jobs</span>
+        <button class="btn sm" data-opsmore="60">Show 60 more (${fmt(opsRemaining)} remaining)</button>
+      </div>` : ""}` : `<div class="empty"><div class="ic">${ic("inbox")}</div><h3>${o.pipeline.pending ? "No jobs match that filter" : "Your list is empty"}</h3>${o.pipeline.pending ? "Try clearing the search." : "Run “Find new jobs” to fill it."}</div>`}
     ${o.pipeline.pending > o.pipeline.items.length ? `<p class="small muted" style="margin:10px 0 0">Showing the first ${o.pipeline.items.length}. The full list is in <code>career-ops/data/pipeline.md</code>.</p>` : ""}
     ${skippedJobsList("ops")}
   </div>
@@ -1295,7 +1326,7 @@ async function saveProfileForm() {
 // ---------- Applications ----------
 let TRACKING = null, trackingLoading = false, trackingError = null, trackingSyncing = false;
 const TRACK_STATUSES = ["pending", "reviewed", "applied", "interview", "offer", "rejected", "skipped"];
-ui.track = { status: "all", search: "", showAdd: false, form: { company: "", role: "", url: "", status: "applied", notes: "" }, markSent: {} };
+ui.track = { status: "all", search: "", showAdd: false, pageSize: 50, limit: 50, form: { company: "", role: "", url: "", status: "applied", notes: "" }, markSent: {} };
 async function loadTracking() {
   if (trackingLoading) return;
   trackingLoading = true; trackingError = null;
@@ -1308,7 +1339,8 @@ async function loadTracking() {
   } finally {
     trackingLoading = false;
   }
-  if (page === "apps") render(true);
+  if (page === "apps" || page === "overview" || page === "usage") render(true);
+  else renderNav();
 }
 function trackStatusMatch(appStatus, filter) {
   if (!filter || filter === "all") return true;
@@ -1566,6 +1598,10 @@ function renderTrackingCard() {
     if (!q) return true;
     return [a.company, a.role, a.location, a.folder_path, a.notes, a.url, a.source].some((x) => String(x || "").toLowerCase().includes(q));
   });
+  const pageSize = Number(ui.track.pageSize) || 50;
+  const limit = Number(ui.track.limit) || 50;
+  const shown = filtered.slice(0, limit);
+  const remaining = filtered.length - shown.length;
   const f = ui.track.form;
   return `<section class="card" style="margin-bottom:16px">
     <div class="card-head">
@@ -1600,7 +1636,7 @@ function renderTrackingCard() {
     ${filtered.length ? `<div class="table-wrap" style="max-height:none"><table>
       <thead><tr><th>Company &amp; Role</th><th>Status</th><th>Resume Versions Sent</th><th>Attach Resume</th></tr></thead>
       <tbody>
-        ${filtered.map((app) => {
+        ${shown.map((app) => {
           const resumes = app.resumes || [];
           const curStatus = String(app.status || "pending");
           const hasStd = TRACK_STATUSES.includes(curStatus.toLowerCase());
@@ -1635,7 +1671,14 @@ function renderTrackingCard() {
           </tr>`;
         }).join("")}
       </tbody>
-    </table></div>` : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No tracked applications match</h3>${allApps.length ? "Try clearing the filter or search box." : "Click “Sync from tools” to import existing applications, or “Log application” to add one."}</div>`}
+    </table></div>
+    ${remaining > 0 ? `<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px">
+      <span class="small muted">Showing ${fmt(shown.length)} of ${fmt(filtered.length)} applications</span>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <button class="btn sm" data-trackmore="${pageSize}">Show ${pageSize} more</button>
+        ${remaining <= 500 ? `<button class="btn sm ghost" data-trackmore="${remaining}">Show all ${fmt(filtered.length)}</button>` : ""}
+      </div>
+    </div>` : ""}` : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No tracked applications match</h3>${allApps.length ? "Try clearing the filter or search box." : "Click “Sync from tools” to import existing applications, or “Log application” to add one."}</div>`}
   </section>`;
 }
 const STATUS_TONE = (st) => /offer|hired|accepted/i.test(st) ? "ok" : /interview|responded/i.test(st) ? "running" : /applied/i.test(st) ? "ok" : /reject|discard|skip/i.test(st) ? "failed" : "stopped";
@@ -1688,7 +1731,7 @@ async function saveAndSyncSheet() {
       const cfgData = await cfgRes.json().catch(() => ({}));
       if (!cfgRes.ok) throw new Error(cfgData.error || "Invalid Sheet settings");
     }
-    const r = await fetch("/api/sheet/sync", { method: "POST", headers: H, body: JSON.stringify({ sheetUrl }) });
+    const r = await fetch("/api/sheet/sync", { method: "POST", headers: H, body: JSON.stringify({ sheetUrl, includePending: Boolean(ui.sheet.includePending) }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `Sync failed (HTTP ${r.status})`);
     SHEET = { ...(SHEET || {}), config: d.config, rows: d.rows, columns: SHEET?.columns || d.columns };
@@ -1971,18 +2014,25 @@ function renderUsage() {
   if (!USAGE && usageError) return `<div class="card empty"><h3>Couldn't load AI usage</h3><p class="small muted">${esc(usageError)}</p><button class="btn sm" data-retry="usage">Retry</button></div>`;
   if (!USAGE || (Date.now() - usageAt > 60000 && !usageError)) loadUsage();
   if (!USAGE) return `<div class="empty"><h3>Reading your Claude sessions…</h3></div>`;
-  // Keep total/percentages safe when sessions exist but cost is zero.
-  const S = USAGE.sessions;
-  const total = S.reduce((a, x) => a + x.cost, 0);
-  const week = S.filter((x) => x.startedAt && Date.now() - Date.parse(x.startedAt) < 7 * 864e5).reduce((a, x) => a + x.cost, 0);
-  const byTask = {}; for (const x of S) { const t = byTask[x.task] ||= { cost: 0, runs: 0, steps: 0 }; t.cost += x.cost; t.runs++; t.steps += x.steps; }
+  // Keep total/percentages safe when sessions exist but cost is zero or tokens are missing.
+  const S = USAGE.sessions || [];
+  const costOf = (x) => (Number.isFinite(Number(x?.cost)) ? Number(x.cost) : 0);
+  const costLabel = (x) => {
+    const c = costOf(x);
+    if (x.costEstimated && c === 0) return /agy/i.test(String(x.provider || x.model || x.source || "")) ? "Est. (agy)" : "—";
+    return money(c);
+  };
+  const total = S.reduce((a, x) => a + costOf(x), 0);
+  const week = S.filter((x) => x.startedAt && Date.now() - Date.parse(x.startedAt) < 7 * 864e5).reduce((a, x) => a + costOf(x), 0);
+  const byTask = {}; for (const x of S) { const t = byTask[x.task] ||= { cost: 0, runs: 0, steps: 0 }; t.cost += costOf(x); t.runs++; t.steps += Number(x.steps) || 0; }
   const tasks = Object.entries(byTask).sort((a, b) => b[1].cost - a[1].cost);
-  const applyCost = S.filter((x) => /Review one job|CV & letter|Fill form/.test(x.task)).reduce((a, x) => a + x.cost, 0);
-  const applied = STATE ? appliedCount(STATE.repos.ops.tracker) + appliedCount(STATE.repos.aio.tracker) : 0;
+  const applyCost = S.filter((x) => /Review one job|CV & letter|Fill form/.test(x.task)).reduce((a, x) => a + costOf(x), 0);
+  const applied = appliedTotal();
   // Where the money goes: re-reading context vs new context vs writing (priced per session's model).
   const kinds = { cr: 0, cw: 0, out: 0 };
   for (const x of S) { const p = /sonnet/i.test(x.model) ? { cw: 2.5, cr: 0.2, out: 10, in: 2 } : /haiku/i.test(x.model) ? { cw: 1.25, cr: 0.1, out: 5, in: 1 } : { cw: 5, cr: 0.2, out: 20, in: 4 };
-    kinds.cr += x.tokens.cr * p.cr / 1e6; kinds.cw += (x.tokens.cw * p.cw + x.tokens.in * p.in) / 1e6; kinds.out += x.tokens.out * p.out / 1e6; }
+    const tk = x.tokens || { cr: 0, cw: 0, in: 0, out: 0 };
+    kinds.cr += (Number(tk.cr) || 0) * p.cr / 1e6; kinds.cw += ((Number(tk.cw) || 0) * p.cw + (Number(tk.in) || 0) * p.in) / 1e6; kinds.out += (Number(tk.out) || 0) * p.out / 1e6; }
   const shade = ["var(--seq-5)", "var(--seq-4)", "var(--seq-3)", "var(--seq-2)", "var(--seq-1)"];
   return `
   <div class="topbar"><div><h1>AI usage</h1><p class="lead">What each task costs, from Claude Code's own records of every session in both tools — dashboard runs and your Terminal. Amounts are estimates at API prices; on a Claude plan, read them as how much of your limit each task uses.</p></div>
@@ -2007,7 +2057,7 @@ function renderUsage() {
       <td><b>${esc(x.task)}</b>${x.label ? `<div class="small muted">${esc(x.label)}</div>` : ""}</td>
       <td class="col-loc"><span class="tag ${x.source === "dashboard" ? "running" : "stopped"}">${x.source === "dashboard" ? "Dashboard" : "Terminal"}</span></td>
       <td class="col-date small muted">${esc((x.model || "").replace("claude-", "").replace(/-(\d)-(\d)/, " $1.$2"))}</td>
-      <td>${x.steps}</td><td><b>${money(x.cost)}</b></td></tr>`).join("")}
+      <td>${Number(x.steps) || 0}</td><td><b>${costLabel(x)}</b></td></tr>`).join("")}
   </tbody></table></div></div>`;
 }
 
@@ -2641,7 +2691,7 @@ function render(force = false) {
   if (!STATE) return;
   renderNav();
   // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
-  const sig = JSON.stringify([page, STATE.repos, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
+  const sig = JSON.stringify([page, STATE.repos, STATE.tracking, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
   // Profile, apps, sheet, usage, providers, and settings pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
   if (!force && (sig === lastSig || ((page === "profile" || page === "apps" || page === "sheet" || page === "usage" || page === "providers" || page === "settings") && renderedPage === page))) {
     tickDurations();
@@ -2963,7 +3013,7 @@ async function stop(body) {
 
 // ---------- Events ----------
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-scrapeall],[data-retry],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle]");
+  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-opsmore],[data-trackmore],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-scrapeall],[data-retry],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle]");
   if (!t || t.closest("a")) return;
   const d = t.dataset;
   if (d.nav) go(d.nav);
@@ -2971,8 +3021,10 @@ document.addEventListener("click", (e) => {
   else if (d.run) handleRun(d.run);
   else if (d.open) openDrawer(d.open);
   else if (d.stoppid) stop({ pid: +d.stoppid });
-  else if (d.fresh) { ui.opsFresh = d.fresh; render(true); }
-  else if (d.where) { ui.opsWhere = d.where; render(true); }
+  else if (d.fresh) { ui.opsFresh = d.fresh; ui.opsLimit = 60; render(true); }
+  else if (d.where) { ui.opsWhere = d.where; ui.opsLimit = 60; render(true); }
+  else if (d.opsmore) { ui.opsLimit = (Number(ui.opsLimit) || 60) + (Number(d.opsmore) || 60); render(true); }
+  else if (d.trackmore) { ui.track.limit = (Number(ui.track.limit) || 50) + (Number(d.trackmore) || 50); render(true); }
   else if (d.slall) { ui.slAll = !ui.slAll; render(true); }
   else if (d.scrapeall) { ui.scrapeAll = !ui.scrapeAll; render(true); }
   else if (d.retry === "profile") { profileError = null; render(true); loadProfile(); }
@@ -3002,9 +3054,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.id === "dlgUrl") { e.preventDefault(); $("#dlgGo").click(); }
 });
 document.addEventListener("input", (e) => {
-  if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; render(true); }
+  if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; ui.opsLimit = 60; render(true); }
   if (e.target.id === "opsAddUrl") ui.opsAddUrl = e.target.value;
-  if (e.target.id === "trackSearch") { ui.track.search = e.target.value; render(true); }
+  if (e.target.id === "trackSearch") { ui.track.search = e.target.value; ui.track.limit = ui.track.pageSize || 50; render(true); }
   if (e.target.id === "baseResText") ui.baseRes.text = e.target.value;
   if (e.target.id === "baseResTextName") ui.baseRes.filename = e.target.value;
   if (e.target.id === "trackCompany") ui.track.form.company = e.target.value;
@@ -3154,7 +3206,7 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#clGenerate")) runCoverLetter(false);
   if (e.target.closest("#clSave")) runCoverLetter(true);
   const trackFilter = e.target.closest("[data-trackfilter]");
-  if (trackFilter) { ui.track.status = trackFilter.dataset.trackfilter; render(true); }
+  if (trackFilter) { ui.track.status = trackFilter.dataset.trackfilter; ui.track.limit = ui.track.pageSize || 50; render(true); }
   const upCv = e.target.closest("[data-uploadcv]");
   if (upCv) document.querySelector(`[data-cvfile="${upCv.dataset.uploadcv}"]`)?.click();
   const useBase = e.target.closest("[data-usebase]");

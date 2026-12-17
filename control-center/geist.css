@@ -3487,11 +3487,18 @@ details.pf-disclosure.pf-box {
   .col-date {
     display: none;
   }
-  td.acts .bl {
-    display: none;
+  td.acts {
+    white-space: normal;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    justify-content: flex-end;
   }
   td.acts .btn {
     padding: 6px 8px;
+  }
+  td.acts .btn + .btn {
+    margin-left: 0;
   }
 }
 
@@ -3689,6 +3696,7 @@ details.pf-disclosure.pf-box {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+    justify-content: flex-start;
   }
   .table-wrap td.acts .bl {
     display: inline;

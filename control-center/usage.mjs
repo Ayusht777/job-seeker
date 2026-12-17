@@ -99,6 +99,36 @@ export function usageReport(repos, dashboardRuns) {
         task: run ? taskOfLabel(run) || s.task : s.task });
     }
   }
+  // Dashboard runs without a Claude JSONL transcript (e.g. AGENT_PROVIDER=agy, CV builds, fast-filter)
+  // still need to show up in AI usage, using their recorded cost.
+  const seenSessionIds = new Set(sessions.map((s) => s.sessionId));
+  const isoOf = (v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  };
+  for (const run of dashboardRuns) {
+    if (!run || run.kind === "cmd") continue;
+    if (run.sessionId && seenSessionIds.has(run.sessionId)) continue;
+    const sessionId = run.sessionId || run.id;
+    if (!sessionId || seenSessionIds.has(sessionId)) continue;
+    seenSessionIds.add(sessionId);
+    sessions.push({
+      sessionId,
+      task: taskOfLabel(run) || run.label || "AI task",
+      label: run.label || null,
+      repo: run.repo || "ops",
+      source: "dashboard",
+      runId: run.id,
+      model: run.model || "agy",
+      steps: 1,
+      tokens: { in: 0, cw: 0, cr: 0, out: 0 },
+      cost: typeof run.costUsd === "number" ? run.costUsd : 0,
+      costEstimated: run.costUsd == null,
+      startedAt: isoOf(run.startedAt),
+      endedAt: isoOf(run.endedAt),
+    });
+  }
   sessions.sort((a, b) => {
     if (!a.startedAt && !b.startedAt) return 0;
     if (!a.startedAt) return 1;

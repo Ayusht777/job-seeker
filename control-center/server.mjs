@@ -41,6 +41,7 @@ import {
   getResumeVersionFile,
   getBaseResumeFile,
   syncFromFiles,
+  getTrackingSummary,
   getSetting,
   setSetting,
   getAllSettings,
@@ -162,6 +163,7 @@ const opsSections = await import(pathToFileURL(path.join(REPOS.ops.dir, "lib/pip
   sectionKind: (l) => (/^##\s+pending\s*$/i.test(l) ? "pending" : /^##\s+processed\s*$/i.test(l) ? "processed" : null),
   processedHeadingFor: () => "## Processed",
 }));
+loadEnvFile();
 const PORT = Number(process.env.CC_PORT || 4600);
 const HOST = "127.0.0.1";
 // Kept across restarts (owner-only file) so open tabs keep working when the server is restarted.
@@ -375,7 +377,7 @@ async function getToolsConfig() {
     config: {
       agentProvider: getAgentProvider(),
       browserEngine: process.env.AGENT_BROWSER_ENGINE || "chrome",
-      lightpandaTelemetry: process.env.LIGHTPANDA_DISABLE_TELEMETRY !== "false",
+      lightpandaTelemetry: process.env.LIGHTPANDA_DISABLE_TELEMETRY === "true",
       usajobsEmail: process.env.USAJOBS_API_KEY ? (process.env.USAJOBS_EMAIL || "") : (process.env.USAJOBS_EMAIL || ""),
       hasUsajobsKey: !!process.env.USAJOBS_API_KEY,
       freehireUrl: process.env.FREEHIRE_URL || "https://freehire.me",
@@ -2754,7 +2756,8 @@ const isObjectBody = (b) => b !== null && typeof b === "object" && !Array.isArra
 const server = http.createServer(async (req, res) => {
   try {
   // DNS-rebinding guard: only accept our own host header.
-  const okHost = [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
+  const okHost = [`127.0.0.1:${PORT}`, `localhost:${PORT}`, `[::1]:${PORT}`];
+  if (PORT === 80) okHost.push("127.0.0.1", "localhost", "[::1]");
   if (!okHost.includes(req.headers.host)) return json(res, 403, { error: "bad host" });
   const url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -2784,6 +2787,7 @@ const server = http.createServer(async (req, res) => {
         skipped: Object.values(loadSkips()).filter((j) => !j.undone).sort((a, b) => b.at - a.at),
         jobs: [...jobs.values()].map((j) => ({ ...publicJob(j), tail: undefined })).reverse(),
         history: history(),
+        tracking: getTrackingSummary(),
         external: procs,
       });
     }
@@ -3103,7 +3107,7 @@ const server = http.createServer(async (req, res) => {
       if (b !== null && b !== undefined && !isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       try {
         const resSync = await syncGoogleSheet(b?.sheetUrl);
-        return json(res, 200, { ok: true, ...resSync, rows: listSheetRows() });
+        return json(res, 200, { ok: true, ...resSync, rows: listSheetRows({ includePending: Boolean(b?.includePending) }) });
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
@@ -3294,7 +3298,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/api/usage") {
-      const runs = [...history(), ...[...jobs.values()].map(publicJob)];
+      const runs = [];
+      const seenRunIds = new Set();
+      for (const r of [...history(), ...[...jobs.values()].map(publicJob)]) {
+        if (r?.id) { if (seenRunIds.has(r.id)) continue; seenRunIds.add(r.id); }
+        runs.push(r);
+      }
       return json(res, 200, { sessions: usageReport({ ...REPOS, cvb: { dir: CV_DIR } }, runs) });
     }
 
