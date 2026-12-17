@@ -257,7 +257,7 @@ const ic = (n) => `<svg class="i" aria-hidden="true" viewBox="0 0 24 24">${ICONS
 let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, editId: null, draft: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
+const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", opsAddUrl: "", opsAdding: false, opsLastAdded: null, aioShow: "open", appsShow: "applied", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: true, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, editId: null, draft: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
 const REGION_TXT = { india: "India", remote: "Remote", abroad: "Abroad" };
 const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "Closed", unreachable: "Couldn't open", skipped: "Skipped" };
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
@@ -649,6 +649,35 @@ function opsShortlistCard(o) {
   </div>`;
 }
 
+async function addSingleJobUrl(rawUrl, fromScraper = false) {
+  const url = String(rawUrl || "").trim();
+  if (!url) return toast("Paste a job URL first");
+  ui.opsAdding = true;
+  render(true);
+  try {
+    const r = await fetch("/api/scrape-single-job", {
+      method: "POST", headers: H,
+      body: JSON.stringify({
+        url,
+        queue: true,
+        useBrowser: ui.scrapeBrowser !== false,
+        useFirecrawl: ui.scrapeFirecrawl !== false,
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || `Could not scrape job (HTTP ${r.status})`);
+    ui.opsLastAdded = { ...d.job, method: d.method, duplicate: d.duplicate };
+    if (!fromScraper) ui.opsAddUrl = "";
+    toast(d.duplicate ? `Already in list: ${d.job.company} — ${d.job.role}` : `Added to list: ${d.job.company} — ${d.job.role}`);
+    await Promise.all([refresh(true), loadTracking(), loadSheet()]);
+  } catch (e) {
+    toast(e?.message || "Failed to scrape job URL");
+  } finally {
+    ui.opsAdding = false;
+    render(true);
+  }
+}
+
 function renderOps() {
   const o = STATE.repos.ops;
   const q = ui.opsFilter.toLowerCase();
@@ -668,6 +697,14 @@ function renderOps() {
   ${opsShortlistCard(o)}
   <div class="section-title"><h2>Jobs waiting for your review</h2><span class="small muted">India first, then remote, then abroad · showing ${rows.length} of ${fmt(o.pipeline.pending)}</span></div>
   <div class="card">
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--hairline);width:100%">
+      <input id="opsAddUrl" type="url" value="${esc(ui.opsAddUrl)}" placeholder="Paste single job URL to scrape & add (e.g. https://job-boards.greenhouse.io/embed/job_app?for=...)" style="flex:1;min-width:260px" autocomplete="off">
+      <button class="btn sm primary" id="opsAddUrlBtn" ${ui.opsAdding ? "disabled" : ""}>${ic("plus")}${ui.opsAdding ? "Scraping…" : "Scrape & add job"}</button>
+    </div>
+    ${ui.opsLastAdded ? `<div class="note" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <span>✓ <b>${esc(ui.opsLastAdded.company)}</b> — <a href="${esc(ui.opsLastAdded.url)}" target="_blank" rel="noopener">${esc(ui.opsLastAdded.role)}</a>${ui.opsLastAdded.location ? ` · ${esc(ui.opsLastAdded.location)}` : ""} <span class="tag ok">${esc(ui.opsLastAdded.method)}</span>${ui.opsLastAdded.duplicate ? " (already in list)" : " (added to pending list)"}</span>
+      <span class="row" style="gap:6px">${askJobBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, ui.opsLastAdded.location || "", true)} <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(ui.opsLastAdded.url)}">${ic("spark")}Review</button> ${manualApplyBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, "career-ops-manual", ui.opsLastAdded.location || "", true)}</span>
+    </div>` : ""}
     <div class="toolbar">
       <label class="search">${ic("search")}<input id="opsQ" placeholder="Filter by company, role or city…" value="${esc(ui.opsFilter)}" autocomplete="off"></label>
       <div class="seg">${[["all", `Everywhere`], ["india", `India (${rc.india || 0})`], ["remote", `Remote (${rc.remote || 0})`], ["abroad", `Abroad (${rc.abroad || 0})`]].map(([k, l]) => `<button data-where="${k}" class="${ui.opsWhere === k ? "on" : ""}">${l}</button>`).join("")}</div>
@@ -2530,8 +2567,9 @@ function renderProviders() {
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Scrape jobs from URL</h2><span class="small muted">Tries direct fetch first without Firecrawl</span></div>
       <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;width:100%">
-        <input id="scrapeUrl" type="url" placeholder="https://boards.greenhouse.io/company or any careers page URL" value="${esc(ui.scrapeUrl || res?.url || "")}" style="flex:1;min-width:260px">
-        <button class="btn primary" id="scrapeBtn" ${SCRAPING ? "disabled" : ""}>${ic("search")}${SCRAPING ? "Scraping…" : "Scrape jobs"}</button>
+        <input id="scrapeUrl" type="url" placeholder="https://boards.greenhouse.io/company or single job URL" value="${esc(ui.scrapeUrl || res?.url || "")}" style="flex:1;min-width:260px">
+        <button class="btn primary" id="scrapeBtn" ${SCRAPING || ui.opsAdding ? "disabled" : ""}>${ic("search")}${SCRAPING ? "Scraping…" : "Scrape jobs"}</button>
+        <button class="btn" id="scrapeSingleBtn" ${SCRAPING || ui.opsAdding ? "disabled" : ""} title="Scrape metadata for one specific job URL and add it straight into your review list">${ic("plus")}${ui.opsAdding ? "Adding…" : "Scrape 1 job & queue"}</button>
       </div>
       <div class="row" style="gap:16px;margin-top:10px;font-size:13px;flex-wrap:wrap">
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="scrapeBrowser" ${ui.scrapeBrowser ? "checked" : ""}> Use local browser fallback (<code>agent-browser</code>)</label>
@@ -2544,8 +2582,8 @@ function renderProviders() {
         </div>
         ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th style="text-align:right">Actions</th></tr></thead><tbody>
           ${visibleJobs.map((j) => `<tr>
-            <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${esc(j.url)}</div></td>
-            <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> ${askJobBtn(j.url, "", j.title, "", false)} <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button> ${manualApplyBtn(j.url, "", j.title, "scraper-manual", "", false)}</td>
+            <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${[j.company, j.location, j.postedAt, j.url].filter(Boolean).map(esc).join(" · ")}</div></td>
+            <td class="acts"><button class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-pvcompany="${esc(j.company || "")}" data-pvloc="${esc(j.location || "")}" data-pvposted="${esc(j.postedAt || "")}" data-pvjd="${esc((j.description || "").slice(0, 500))}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button> <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button> ${askJobBtn(j.url, j.company || "", j.title, j.location || "", false)} <button class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button> <button class="btn sm" data-quick="ops-auto-apply" data-url="${esc(j.url)}">${ic("check")}Auto-apply</button> ${manualApplyBtn(j.url, j.company || "", j.title, "scraper-manual", j.location || "", false)}</td>
           </tr>`).join("")}
         </tbody></table></div>
         ${jobs.length > 50 ? `<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><span class="small muted">Showing ${visibleJobs.length} of ${jobs.length} scraped job(s).</span><button class="btn sm" data-scrapeall="1">${ui.scrapeAll ? "Show first 50" : `Show all ${jobs.length}`}</button></div>` : ""}` : ""}
@@ -2965,6 +3003,7 @@ document.addEventListener("keydown", (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; render(true); }
+  if (e.target.id === "opsAddUrl") ui.opsAddUrl = e.target.value;
   if (e.target.id === "trackSearch") { ui.track.search = e.target.value; render(true); }
   if (e.target.id === "baseResText") ui.baseRes.text = e.target.value;
   if (e.target.id === "baseResTextName") ui.baseRes.filename = e.target.value;
@@ -3122,6 +3161,12 @@ document.addEventListener("click", (e) => {
   if (useBase) attachTrackResume(useBase.dataset.usebase, { useBaseResume: true });
   const useBest = e.target.closest("[data-usebest]");
   if (useBest) attachTrackResume(useBest.dataset.usebest, { useBestCv: true });
+  if (e.target.closest("#opsAddUrlBtn")) {
+    addSingleJobUrl($("#opsAddUrl")?.value ?? ui.opsAddUrl, false);
+  }
+  if (e.target.closest("#scrapeSingleBtn")) {
+    addSingleJobUrl($("#scrapeUrl")?.value ?? ui.scrapeUrl, true);
+  }
   if (e.target.closest("#scrapeBtn")) {
     const url = ($("#scrapeUrl")?.value || "").trim();
     if (!url) return toast("Enter a URL to scrape");
@@ -3145,7 +3190,17 @@ document.addEventListener("click", (e) => {
   const pvQ = e.target.closest("[data-pvqueue]");
   if (pvQ) {
     pvQ.disabled = true;
-    fetch("/api/queue-job", { method: "POST", headers: H, body: JSON.stringify({ url: pvQ.dataset.pvqueue, title: pvQ.dataset.pvtitle }) })
+    fetch("/api/queue-job", {
+      method: "POST", headers: H,
+      body: JSON.stringify({
+        url: pvQ.dataset.pvqueue,
+        title: pvQ.dataset.pvtitle,
+        company: pvQ.dataset.pvcompany || "",
+        location: pvQ.dataset.pvloc || "",
+        postedAt: pvQ.dataset.pvposted || "",
+        jdSummary: pvQ.dataset.pvjd || "",
+      }),
+    })
       .then(async (r) => {
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.error || `Couldn't queue job (HTTP ${r.status})`);

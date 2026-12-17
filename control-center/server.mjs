@@ -12,7 +12,7 @@ import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, systemPrompt as cvSystemPrompt, firstMessage as cvFirstMessage, extractLatex, extractHtml, compileAndCheck } from "./cv-build.mjs";
 import { buildCandidateSummary, preFilterPipelineJobs, buildFilterPrompt, parseFilterResponse, mergeShortlistResults } from "./fast-filter.mjs";
-import { scrapeJobsFromUrl } from "../lib/job-scraper.mjs";
+import { scrapeJobsFromUrl, scrapeSingleJob } from "../lib/job-scraper.mjs";
 import {
   ENV_PATH,
   ensureFirecrawlLocalRunning,
@@ -3611,22 +3611,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, r.ok ? 200 : 422, r);
     }
 
-    if (req.method === "POST" && url.pathname === "/api/queue-job") {
-      const parsed = await readBody(req, res);
-      if (!parsed.ok) return;
-      const b = parsed.body;
-      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
-      let jobUrl;
-      try {
-        const u = new URL(String(b.url || "").trim());
-        if (!/^https?:$/.test(u.protocol)) throw 0;
-        jobUrl = u.toString();
-      } catch { return json(res, 400, { error: "Valid http(s) URL is required" }); }
+    const queueJobIntoPipeline = ({ url: rawJobUrl, role: rawRole, company: rawCompany, location: rawLoc, postedAt, jdSummary }) => {
+      const u = new URL(String(rawJobUrl || "").trim());
+      if (!/^https?:$/.test(u.protocol)) throw new Error("Valid http(s) URL is required");
+      const jobUrl = u.toString();
       const cleanCell = (v, fallback = "") => String(v || fallback).replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim();
-      const role = cleanCell(b.title || b.role, "Role");
-      const company = cleanCell(b.company, new URL(jobUrl).hostname.replace(/^www\./, ""));
-      const location = cleanCell(b.location, "Unknown");
-      const rawPosted = String(b.postedAt || "").trim();
+      const role = cleanCell(rawRole, "Role");
+      const company = cleanCell(rawCompany, u.hostname.replace(/^www\./, ""));
+      const location = cleanCell(rawLoc, "Unknown");
+      const rawPosted = String(postedAt || "").trim();
       const postedIso = /^\d{4}-\d{2}-\d{2}$/.test(rawPosted)
         ? rawPosted
         : (rawPosted && Number.isFinite(Date.parse(rawPosted)) ? new Date(Date.parse(rawPosted)).toISOString().slice(0, 10) : null);
@@ -3639,12 +3632,12 @@ const server = http.createServer(async (req, res) => {
         const rawCur = existed ? fs.readFileSync(file, "utf8") : "# Pipeline\n\n## Pending\n\n## Processed\n";
         const eol = rawCur.includes("\r\n") ? "\r\n" : "\n";
         const lines = rawCur.replace(/\r\n/g, "\n").split("\n");
-        if (lines.some((l) => extractUrls(l).some((u) => normUrl(u) === k))) {
+        if (lines.some((l) => extractUrls(l).some((x) => normUrl(x) === k))) {
           let application = null;
           try {
-            application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location });
+            application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location, jdSummary: String(jdSummary || "").slice(0, 500) });
           } catch (e) { console.error("tracking-db queue-job upsert warning:", e.message); }
-          return json(res, 200, { ok: true, duplicate: true, application });
+          return { ok: true, duplicate: true, application };
         }
         const pIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "pending");
         if (pIdx >= 0) {
@@ -3667,11 +3660,59 @@ const server = http.createServer(async (req, res) => {
         fs.renameSync(tmp, file);
         let application = null;
         try {
-          application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location });
+          application = upsertApplication({ company, role, url: jobUrl, normUrl: k, source: "career-ops-pipeline", status: "pending", location, jdSummary: String(jdSummary || "").slice(0, 500) });
         } catch (e) { console.error("tracking-db queue-job upsert warning:", e.message); }
-        return json(res, 200, { ok: true, duplicate: false, application });
+        return { ok: true, duplicate: false, application };
       }
-      return json(res, 409, { error: "pipeline.md changed concurrently; retry" });
+      return { ok: false, conflict: true, error: "pipeline.md changed concurrently; retry" };
+    };
+
+    if (req.method === "POST" && url.pathname === "/api/scrape-single-job") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
+      const rawUrl = String(b.url || "").trim();
+      const r = await scrapeSingleJob(rawUrl, {
+        useBrowser: b.useBrowser !== false,
+        useFirecrawl: b.useFirecrawl !== false,
+        engine: b.engine || process.env.AGENT_BROWSER_ENGINE || "chrome",
+      });
+      if (!r.ok || !r.job) return json(res, 422, r);
+      let queued = null;
+      if (b.queue) {
+        queued = queueJobIntoPipeline({
+          url: r.job.url || rawUrl,
+          role: r.job.role,
+          company: r.job.company,
+          location: r.job.location,
+          postedAt: r.job.postedAt,
+          jdSummary: r.job.description || r.job.canonicalUrl || "",
+        });
+        if (queued?.conflict) return json(res, 409, { error: queued.error });
+      }
+      return json(res, 200, { ok: true, method: r.method, job: r.job, attempts: r.attempts, ...(queued ? { queued: true, duplicate: queued.duplicate, application: queued.application } : {}) });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/queue-job") {
+      const parsed = await readBody(req, res);
+      if (!parsed.ok) return;
+      const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
+      try {
+        const resQ = queueJobIntoPipeline({
+          url: b.url,
+          role: b.title || b.role,
+          company: b.company,
+          location: b.location,
+          postedAt: b.postedAt,
+          jdSummary: b.jdSummary,
+        });
+        if (resQ.conflict) return json(res, 409, { error: resQ.error });
+        return json(res, 200, resQ);
+      } catch {
+        return json(res, 400, { error: "Valid http(s) URL is required" });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/run") {
