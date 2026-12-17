@@ -63,7 +63,7 @@ function readFileBase64(file) {
     reader.readAsDataURL(file);
   });
 }
-const ago = (t) => { if (!t) return "never"; const s = (Date.now() - new Date(t).getTime()) / 1000; if (!Number.isFinite(s)) return "—"; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; return Math.floor(s / 86400) + " days ago"; };
+const ago = (t) => { if (!t) return "never"; const s = (Date.now() - new Date(t).getTime()) / 1000; if (!Number.isFinite(s)) return "—"; if (s < 60) return "just now"; if (s < 3600) return Math.floor(s / 60) + " min ago"; if (s < 86400) return Math.floor(s / 3600) + " h ago"; const days = Math.floor(s / 86400); return days === 1 ? "1 day ago" : days + " days ago"; };
 const dur = (a, b) => { const s = Math.max(0, Math.round(((b || Date.now()) - a) / 1000)); return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m"; };
 const pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);
 const REPO = { ops: "career-ops", aio: "ai-job-search", root: "Firecrawl" };
@@ -629,7 +629,7 @@ function renderOverview() {
 function actionCards(repo) {
   return `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(230px,1fr))">${ACTIONS.filter((a) => a.repo === repo && a.primary).map((a) => {
     const j = running().find((x) => x.actionId === a.id);
-    return `<div class="card action ${a.kind !== "cmd" ? (a.icon === "form" ? "is-term" : "is-ai") : ""} ${j ? "is-running" : ""}" data-run="${a.id}" role="button" tabindex="0">
+    return `<div class="card action ${a.kind !== "cmd" ? "is-ai" : ""} ${j ? "is-running" : ""}" data-run="${a.id}" role="button" tabindex="0">
       <div class="top"><span class="ic">${ic(a.icon)}</span>${a.kind === "cmd" ? `<span class="tag free">Free</span>` : `<span class="tag ai">${ic("spark")}Uses AI</span>`}</div>
       <h3>${esc(a.label)}</h3><p>${esc(a.desc)}</p>
       <div class="go">${j ? `<span class="row"><span class="dot busy"></span>${j.status === "waiting" ? "Waiting for your reply" : `Working · <span data-dur="${j.startedAt}">${dur(j.startedAt)}</span>`}</span><span class="row">Open ${ic("arrow")}</span>` : `<span>${a.input ? "Choose a job" : "Start"}</span>${ic("arrow")}`}</div></div>`;
@@ -643,7 +643,7 @@ function moreTools(repo) {
 function applicationsCard(t, cols) {
   return `<div class="card"><div class="card-head"><h2>Reviewed &amp; applied jobs</h2><span class="small muted">${fmt(appliedCount(t))} applied · ${fmt(t.total)} reviewed</span></div><p class="sub">Every job that has been evaluated, most recent first. “Applied” means you submitted it. <a href="#apps" data-nav="apps">See all applications →</a></p>
     ${t.recent.length ? `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c[0].toUpperCase() + c.slice(1)}</th>`).join("")}</tr></thead><tbody>${t.recent.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
-      : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No applications yet</h3>They'll show up here once you apply.</div>`}</div>`;
+      : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No reviewed or applied jobs yet</h3>They'll show up here once you apply.</div>`}</div>`;
 }
 
 function opsShortlistCard(o) {
@@ -757,13 +757,14 @@ function renderAio() {
   const statusMap = Object.entries(a.scrape.byStatus);
   const openJobs = a.scrape.jobs.filter((j) => j.status !== "expired" && j.status !== "skipped");
   const shown = ui.aioShow === "all" ? a.scrape.jobs : openJobs;
+  const pluginWord = a.setup.portals.length === 1 ? "1 job-site plugin" : `${a.setup.portals.length} job-site plugins`;
   return `
-  <div class="topbar"><div><h1>ai-job-search</h1><p class="lead">Claude does the work here: it searches job sites for you, ranks what it finds, and writes a tailored CV and cover letter for the jobs you pick.</p></div>
-    <span class="pill"><span class="dot ${a.setup.profileFilled ? "on" : ""}"></span>${a.setup.profileFilled ? "Profile set up" : "Profile not set up"} · ${a.setup.portals.length ? a.setup.portals.length + " job-site plugins" : "searches via the web"}</span></div>
+  <div class="topbar"><div><h1>ai-job-search</h1><p class="lead">${agentName()} does the work here: it searches job sites for you, ranks what it finds, and writes a tailored CV and cover letter for the jobs you pick.</p></div>
+    <span class="pill"><span class="dot ${a.setup.profileFilled ? "on" : ""}"></span>${a.setup.profileFilled ? "Profile set up" : "Profile not set up"} · ${a.setup.portals.length ? pluginWord : "searches via the web"}</span></div>
   ${actionCards("aio")}
   <section class="grid g4">
     ${stat("search", "Jobs found", fmt(a.scrape.seen), a.scrape.updatedAt ? `updated ${ago(a.scrape.updatedAt)}` : "no search yet")}
-    ${stat("spark", "Ranked", fmt(a.rank.ranked), "scored against your profile")}
+    ${stat("spark", "Ranked", fmt(a.rank.ranked), a.rank.ranked === 0 && a.scrape.seen > 0 ? "pre-screened only · run Rank for 0–100 score" : "scored against your profile")}
     ${stat("file", "Tailored CVs", fmt(a.apply.cvs), `${a.apply.covers} cover letters`)}
     ${stat("send", "Applications", fmt(a.tracker.total), Object.entries(a.tracker.byStatus).map(([k, v]) => `${v} ${k}`).join(" · ") || "none yet")}
   </section>
@@ -781,10 +782,10 @@ function renderAio() {
             ${r.gaps.length ? `<div class="sl-list gap"><b>Gaps</b><ul>${r.gaps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}</details>` : ""}
         </div>
         <div class="sl-score">${r.score}<small>/100</small></div>
-        <div class="sl-acts">${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}${askJobBtn(r.url, r.company, r.title, r.location || "", false)}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}Fill form</button>${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : manualApplyBtn(r.url, r.company, r.title, "ai-job-search-manual", r.location || "", false)}${skipBtn(r.url, r.company, r.title, "aio")}</div>
+        <div class="sl-acts">${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}${askJobBtn(r.url, r.company, r.title, r.location || "", false)}<button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}Fill form</button>${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : manualApplyBtn(r.url, r.company, r.title, "ai-job-search-manual", r.location || "", false)}${skipBtn(r.url, r.company, r.title, "aio")}</div>
       </div>`).join("")}</div>
       ${a.rank.top.length > 10 ? `<div style="text-align:center;margin-top:12px"><button class="btn sm" data-slall="1">${ui.slAll ? "Show top 10" : `Show all ${a.rank.top.length}`}</button></div>` : ""}`
-      : `<div class="empty"><div class="ic">${ic("spark")}</div><h3>No shortlist yet</h3>${a.scrape.seen ? `${fmt(a.scrape.seen)} jobs found — rank them to build your shortlist.<div style="margin-top:14px">${actionBtn("aio-rank-ai")}</div>` : `Start with “Find jobs for me”, then “Rank the jobs found”.<div style="margin-top:14px">${actionBtn("aio-scrape-ai")}</div>`}</div>`}
+      : `<div class="empty"><div class="ic">${ic("spark")}</div><h3>No shortlist yet</h3>${a.scrape.seen ? `${fmt(a.scrape.seen)} jobs found — rank them to build your shortlist (pre-screened fit badges are shown below).<div style="margin-top:14px">${actionBtn("aio-rank-ai")}</div>` : `Start with “Find jobs for me”, then “Rank the jobs found”.<div style="margin-top:14px">${actionBtn("aio-scrape-ai")}</div>`}</div>`}
     ${a.rank.applied ? `<p class="small muted" style="margin:10px 0 0">${a.rank.applied} job(s) you've applied to, drafted, skipped or that expired are hidden here — see them on <a href="#apps" data-nav="apps">Applications</a>.</p>` : ""}
     ${a.rank.vetoed ? `<p class="small muted" style="margin:10px 0 0">${a.rank.vetoed} ranked job(s) hidden because they failed the location or language check.</p>` : ""}
     ${skippedJobsList("aio")}
@@ -796,7 +797,7 @@ function renderAio() {
       ${shown.map((j) => `<tr><td class="company" title="${esc(j.company)}">${esc(j.company)}</td><td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></td><td class="loc col-loc" title="${esc(j.location)}">${esc(j.location || "—")}</td>
         <td>${j.score != null ? `<b>${esc(j.score)}/100</b>` : j.fit ? `<span class="tag ${j.fit === "high" ? "ok" : "stopped"}">${esc(FIT_TXT[j.fit] || j.fit)}</span>` : "—"}</td>
         <td class="col-date">${j.tracked && APPLIED_RE.test(j.tracked) ? `<span class="tag ok">Applied</span>` : `<span class="tag ${j.status === "expired" ? "failed" : j.status === "new" ? "running" : "stopped"}">${esc(STATUS_AIO[j.status] || j.status || "—")}</span>`}</td>
-        <td class="acts">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button> ${askJobBtn(j.url, j.company, j.title, j.location || "", true)} <button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-tip="Claude fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> ${manualApplyBtn(j.url, j.company, j.title, "ai-job-search-manual", j.location || "", true)} ${skipBtn(j.url, j.company, j.title, "aio", true)}`}</td></tr>`).join("")}
+        <td class="acts">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button> ${askJobBtn(j.url, j.company, j.title, j.location || "", true)} <button class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button> ${manualApplyBtn(j.url, j.company, j.title, "ai-job-search-manual", j.location || "", true)} ${skipBtn(j.url, j.company, j.title, "aio", true)}`}</td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><div class="ic">${ic("search")}</div><h3>${a.scrape.seen ? "No open jobs right now" : "No jobs found yet"}</h3>${a.scrape.seen ? "All the jobs found so far have closed. Run “Find jobs for me” again." : "Run “Find jobs for me” to start."}</div>`}
   </div>
   <section class="grid g2">
@@ -983,6 +984,7 @@ function pfGapsCard(gaps, f) {
   const real = gaps.filter((g) => !PF_PLACEHOLDER_RE.test(g.s));
   const realSet = new Set(real.map((g) => g.s));
   const picked = f.gapsPicked.filter((s) => realSet.has(s));
+  const allSelected = real.length > 0 && picked.length === real.length;
   const placeholderNote = placeholders.length
     ? `<details class="pf-note"><summary>Template placeholders from ai-job-search (finish onboarding in ai-job-search to replace)</summary>
         <div class="chipset" style="margin-top:8px">${placeholders.map((s) => `<span class="chip is-static">${esc(s)}</span>`).join("")}</div></details>`
@@ -1001,7 +1003,7 @@ function pfGapsCard(gaps, f) {
       const list = real.filter((g) => g.from === from);
       return list.length ? `<div class="fact-group-label">In ${from} · missing from ${to}</div><div class="chipset" style="margin-top:8px">${list.map((g) => `<button type="button" class="chip ${picked.includes(g.s) ? "on" : ""}" data-gap="${esc(g.s)}">${picked.includes(g.s) ? "✓ " : ""}${esc(g.s)}</button>`).join("")}</div>` : "";
     }).join("")}
-    <div class="pf-actions"><button class="btn primary sm" id="pfGapAdd" ${picked.length ? "" : "disabled"}>${ic("plus")}${picked.length ? `Add ${picked.length} to both tools` : "Add to both tools"}</button><button class="btn sm ghost" data-gapall>Select all</button></div>
+    <div class="pf-actions"><button class="btn primary sm" id="pfGapAdd" ${picked.length ? "" : "disabled"}>${ic("plus")}${picked.length ? `Add ${picked.length} to both tools` : "Add to both tools"}</button><button class="btn sm ghost" data-gapall>${allSelected ? "Deselect all" : "Select all"}</button></div>
     ${placeholderNote}
   </div>`;
 }
@@ -1878,8 +1880,8 @@ function renderSheet() {
   ${ui.sheet.showAdd ? `<div class="card" style="margin-top:16px">
     <div class="card-head"><b>Add Application Row</b></div>
     <div class="grid g3" style="gap:8px;margin-top:10px">
-      <input id="shAddCompany" value="${esc(ui.sheet.form.company)}" placeholder="Company Name *">
-      <input id="shAddRole" value="${esc(ui.sheet.form.role)}" placeholder="Role *">
+      <input id="shAddCompany" required value="${esc(ui.sheet.form.company)}" placeholder="Company Name *">
+      <input id="shAddRole" required value="${esc(ui.sheet.form.role)}" placeholder="Role *">
       <input id="shAddDate" type="date" value="${esc(ui.sheet.form.dateApplied)}">
       <select id="shAddStatus">${["applied", "interview", "offer", "rejected", "pending", "skipped"].map((s) => `<option value="${s}" ${ui.sheet.form.status === s ? "selected" : ""}>${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select>
       <select id="shAddRef"><option value="No" ${ui.sheet.form.referral !== "Yes" ? "selected" : ""}>Referral: No</option><option value="Yes" ${ui.sheet.form.referral === "Yes" ? "selected" : ""}>Referral: Yes</option></select>
@@ -1954,7 +1956,7 @@ function renderApps() {
   </div>
   ${showSqlite ? renderTrackingCard() : ""}
   ${showTools ? `<section style="${showSqlite ? "margin-top:20px" : ""}">
-    <div class="section-title" style="margin-top:0"><h2>Tool trackers (career-ops &amp; ai-job-search)</h2><span class="small muted">${fmt(all.length)} reviewed</span></div>
+    <div class="section-title" style="margin-top:0"><h2>Tool trackers (career-ops &amp; ai-job-search)</h2><span class="small muted">${fmt(all.length)} reviewed · <button type="button" class="btn sm ghost" data-apps-tab="sqlite" style="padding:2px 6px">See My Applications (SQLite) above</button></span></div>
     <div class="grid g4">
       ${stat("send", "Applied", fmt(applied.length), applied.length ? `latest ${ago(applied[0].date)}` : "none yet")}
       ${stat("chat", "Interviewing", fmt(count(/interview|responded/i)), "replies & interviews")}
@@ -2048,7 +2050,7 @@ function renderUsage() {
       ${tasks.length ? hbars(tasks.map(([k, v], i) => ({ label: k, value: Math.round(v.cost * 100) / 100, display: `${money(v.cost)} · ${total > 0 ? Math.round(v.cost / total * 100) : 0}%`, color: shade[Math.min(i, 4)], tip: `${k}\n${v.runs} run(s) · avg ${money(v.cost / v.runs)} · avg ${Math.round(v.steps / v.runs)} steps` }))) : emptyChart("No sessions yet.")}</div>
     <div class="card"><div class="card-head"><h2>Where it goes</h2></div><p class="sub">The same three costs make up every task</p>
       ${total ? meter([{ label: "Re-reading the conversation", value: Math.round(kinds.cr * 100) / 100, color: "var(--s1)" }, { label: "New context (files, pages, tools)", value: Math.round(kinds.cw * 100) / 100, color: "var(--s2)" }, { label: "Claude's writing", value: Math.round(kinds.out * 100) / 100, color: "var(--s3)" }]).replace(/· <b>([\d.]+)<\/b>/g, (m, v) => `· <b>$${v}</b>`)
-        + insight(`Every step re-reads the whole conversation, so <b>long sessions and big files</b> are what use up your limit. Start a fresh conversation for each job, and avoid screenshots and whole-file reads.`) : emptyChart("No sessions yet.")}</div>
+        + insight(`Every step re-reads the whole conversation, so <b>long sessions and big files</b> are what use up your limit. Start a fresh conversation for each job, and avoid screenshots and whole-file reads.`) : S.length > 0 && total === 0 ? insight(`Token-level breakdown is recorded for Claude Code sessions; dashboard ${agentName()} runs appear in Cost by task &amp; Recent sessions.`) : emptyChart("No sessions yet.")}</div>
   </div>
   <div class="section-title"><h2>Recent sessions</h2><span class="small muted">Dashboard runs open in the side panel</span></div>
   <div class="card"><div class="table-wrap" style="max-height:520px"><table><thead><tr><th>When</th><th>Task</th><th class="col-loc">From</th><th class="col-date">Model</th><th>Steps</th><th>Est. cost</th></tr></thead><tbody>
@@ -2649,7 +2651,7 @@ function renderProviders() {
       </div>
       <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody>
         ${PROVIDERS.map((p) => `<tr>
-          <td><b>${esc(p.name)}</b><div class="small muted"><a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a></div></td>
+          <td><b>${esc(p.name)}</b><div class="small muted" style="max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.url)}">${esc(p.url)}</a></div></td>
           <td>${esc(p.category || "Custom")}</td>
           <td><span class="tag ${p.enabled ? "ok" : "stopped"}">${p.enabled ? "Enabled" : "Disabled"}</span></td>
           <td class="acts">
@@ -2721,7 +2723,7 @@ function knownJobs(repo) {
       const ts = Date.parse(m?.posted || m?.firstSeen || "") || 0;
       return {
         url: r.url, company: r.company, role: r.title, source: "aio",
-        note: `ranked ${r.score}/100${r.verdict ? " · " + r.verdict.toLowerCase() : ""}`,
+        note: `ranked ${r.score}/100${r.verdict ? " · " + r.verdict.toLowerCase() : ""}`.replace(/\\([\[\]()_*])/g, '$1'),
         region: regionOf(r.location || m?.location), postedTs: ts, rankScore: r.score || 0,
       };
     });
@@ -2729,29 +2731,40 @@ function knownJobs(repo) {
     .filter((j) => j.status !== "expired" && j.status !== "skipped" && !APPLIED_RE.test(j.tracked || ""))
     .map((j) => ({
       url: j.url, company: j.company, role: j.title, source: "aio",
-      note: `found by ai-job-search${j.fit ? " · " + (FIT_TXT[j.fit] || j.fit).toLowerCase() : ""}`,
+      note: `found by ai-job-search${j.fit ? " · " + (FIT_TXT[j.fit] || j.fit).toLowerCase() : ""}`.replace(/\\([\[\]()_*])/g, '$1'),
       region: regionOf(j.location), postedTs: Date.parse(j.posted || j.firstSeen || "") || 0,
       rankScore: { high: 2, medium: 1 }[j.fit] || 0,
     }));
   const pending = STATE.repos.ops.pipeline.items.map((i) => ({
     url: i.url, company: i.company, role: i.role, source: "ops",
-    note: i.posted ? "posted " + ago(i.posted) : (i.location || "career-ops pipeline"),
+    note: (i.posted ? "posted " + ago(i.posted) : (i.location || "career-ops pipeline")).replace(/\\([\[\]()_*])/g, '$1'),
     region: regionOf(i.location, i.region), postedTs: Date.parse(i.posted || "") || 0, rankScore: 0,
   }));
   const byUrl = new Map();
+  const norm = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const byKey = new Map();
   for (const j of [...ranked, ...found, ...pending]) {
     const k = normUrl(j.url);
     if (!k) continue;
-    const prev = byUrl.get(k);
-    if (!prev) byUrl.set(k, j);
-    else {
+    const compKey = norm(j.company) + "|" + norm(j.role);
+    const existingUrl = byUrl.get(k);
+    const existingComp = compKey !== "|" ? byKey.get(compKey) : null;
+    const prev = existingUrl || existingComp;
+    if (!prev) {
+      byUrl.set(k, j);
+      if (compKey !== "|") byKey.set(compKey, j);
+    } else {
       if (!prev.postedTs && j.postedTs) prev.postedTs = j.postedTs;
       if (REGION_RANK[j.region] < REGION_RANK[prev.region]) prev.region = j.region;
+      if (j.rankScore > prev.rankScore) prev.rankScore = j.rankScore;
+      if (!existingUrl) byUrl.set(k, prev);
+      if (compKey !== "|" && !existingComp) byKey.set(compKey, prev);
     }
   }
-  return [...byUrl.values()].sort((a, b) =>
-    (REGION_RANK[a.region] - REGION_RANK[b.region]) ||
+  return [...new Set(byUrl.values())].sort((a, b) =>
+    (repo === "aio" && a.source !== b.source ? (a.source === "aio" ? -1 : 1) : 0) ||
     (repo === "ops" && a.source !== b.source ? (a.source === "ops" ? -1 : 1) : 0) ||
+    (REGION_RANK[a.region] - REGION_RANK[b.region]) ||
     (b.postedTs - a.postedTs) ||
     (b.rankScore - a.rankScore)
   );
@@ -2773,7 +2786,12 @@ function pickerRows(q, selected, repo) {
   const selNorm = selected ? normUrl(selected) : "";
   const chosen = !ql && selNorm && all.find((j) => normUrl(j.url) === selNorm);
   if (chosen) rows = [chosen, ...rows.filter((j) => j !== chosen)];
-  return rows.length ? rows.map((j) => `<button type="button" class="pick ${normUrl(j.url) === selNorm ? "on" : ""}" data-pick="${esc(j.url)}"><span class="radio"></span><span class="t"><b>${esc(j.company)} · ${esc(j.role)}</b><span>${esc(j.note)}</span></span></button>`).join("")
+  return rows.length ? rows.map((j) => {
+    const titleClean = esc(j.role).replace(/\\([\[\]()_*])/g, '$1');
+    const companyClean = esc(j.company).replace(/\\([\[\]()_*])/g, '$1');
+    const noteClean = esc(j.note).replace(/\\([\[\]()_*])/g, '$1');
+    return `<button type="button" class="pick ${normUrl(j.url) === selNorm ? "on" : ""}" data-pick="${esc(j.url)}"><span class="radio"></span><span class="t"><b>${companyClean} · ${titleClean}</b><span>${noteClean}</span></span></button>`;
+  }).join("")
     : `<div class="empty" style="padding:16px">No job matches “${esc(q)}”</div>`;
 }
 
@@ -2781,15 +2799,16 @@ function openDialog(a, presetUrl, presetText) {
   const isAi = a.kind !== "cmd";
   const f = $("#dlgForm");
   f.className = "dlg" + (isAi ? " is-ai" : "");
+  const agent = agentName();
   const steps = {
-    "aio-apply-ai": ["Claude checks how well the job fits you.", "It asks you a few questions about your experience — answer them right here in the side panel.", "Say <b>yes</b> and it writes the tailored CV and cover letter, then adds the job to your tracker. Next, use <b>Fill form</b>."],
+    "aio-apply-ai": [`${agent} checks how well the job fits you.`, "It asks you a few questions about your experience — answer them right here in the side panel.", "Say <b>yes</b> and it writes the tailored CV and cover letter, then adds the job to your tracker. Next, use <b>Fill form</b>."],
     "ops-fill-form": ["A browser window opens on the job's application form.", "The agent fills it in from your career-ops CV and profile, and asks you here about anything it doesn't know.", "When it says the form is ready, check it in the browser and press <b>Submit</b> yourself. Then click <b>Finish</b>."],
     "ops-auto-apply": ["Opt-in auto-apply for a job you have verified.", "The agent fills the application form from your career-ops CV and profile and submits it automatically, stopping only for logins, CAPTCHAs, or missing required answers."],
-    "aio-best-cv": ["The dashboard gathers your ai-job-search profile (including what you added on My profile), the master CV and the CV rules.", "Claude writes your strongest general 2-page CV in <b>one step</b> (or updates the current one). The dashboard compiles it and checks it's exactly 2 pages and readable by application software — free. Only a failed check costs a short extra step.", "Download it from <b>My profile → Best 2-Page CV</b>. About $0.25 on Opus, $0.12 on Sonnet. A failed build never replaces your last good CV."],
-    "aio-fill-form": ["A browser window opens on the job's application form.", "Claude fills it in with your tailored CV, cover letter and drafted answers, and asks you here about anything it doesn't know.", "When it says the form is ready, check it in the browser and press <b>Submit</b> yourself. Then click <b>Finish</b>."],
+    "aio-best-cv": ["The dashboard gathers your ai-job-search profile (including what you added on My profile), the master CV and the CV rules.", `${agent} writes your strongest general 2-page CV in <b>one step</b> (or updates the current one). The dashboard compiles it and checks it's exactly 2 pages and readable by application software — free. Only a failed check costs a short extra step.`, "Download it from <b>My profile → Best 2-Page CV</b>. About $0.25 on Opus, $0.12 on Sonnet. A failed build never replaces your last good CV."],
+    "aio-fill-form": ["A browser window opens on the job's application form.", `${agent} fills it in with your tailored CV, cover letter and drafted answers, and asks you here about anything it doesn't know.`, "When it says the form is ready, check it in the browser and press <b>Submit</b> yourself. Then click <b>Finish</b>."],
   }[a.id];
   const chatNote = steps ? `<details class="note" open><summary>What happens when I press Start?</summary><ol>${steps.map((x) => `<li>${x}</li>`).join("")}</ol></details>`
-    : `<div class="note"><b>Uses AI credits.</b> Claude works in ${REPO[a.repo]} and reports back in the side panel. If it has a question, you answer it there.</div>`;
+    : `<div class="note"><b>Uses AI credits.</b> ${agent} works in ${REPO[a.repo]} and reports back in the side panel. If it has a question, you answer it there.</div>`;
   f.innerHTML = `
     <div class="dlg-head"><span class="ic">${ic(a.icon)}</span><div><h2>${esc(a.label)}</h2><p>${esc(a.desc)}</p></div></div>
     <div class="dlg-body">
@@ -3041,7 +3060,14 @@ document.addEventListener("click", (e) => {
   else if (d.pfedit) { const x = PROFILE.facts.find((y) => y.id === d.pfedit); if (x) { Object.assign(ui.pf, { type: x.type, title: x.title || "", detail: x.detail || "", employer: x.employer || "", date: x.date || "", tools: x.tools || "", editing: x.id }); render(true); scrollTo({ top: 0, behavior: "smooth" }); } }
   else if (d.pfdel) { const x = PROFILE.facts.find((y) => y.id === d.pfdel); if (x && confirm(`Remove “${x.title || x.detail}” from both tools? Only what this app added is removed.`)) profileCall("remove", { id: x.id }).then(() => toast("Removed from both tools")).catch((e) => toast(e.message)); }
   else if (d.gap) { const p = ui.pf.gapsPicked; const i = p.indexOf(d.gap); i < 0 ? p.push(d.gap) : p.splice(i, 1); render(true); }
-  else if ("gapall" in d) { ui.pf.gapsPicked = [...PROFILE.gaps.onlyAio, ...PROFILE.gaps.onlyOps].filter((s) => !PF_PLACEHOLDER_RE.test(s)); render(true); }
+  else if ("gapall" in d) {
+    const real = (PROFILE?.gaps?.onlyAio || []).concat(PROFILE?.gaps?.onlyOps || []).filter((s) => !PF_PLACEHOLDER_RE.test(s));
+    const realSet = new Set(real);
+    const picked = ui.pf.gapsPicked.filter((s) => realSet.has(s));
+    const allSelected = real.length > 0 && picked.length === real.length;
+    ui.pf.gapsPicked = allSelected ? [] : real;
+    render(true);
+  }
   else if (d.appsshow) { ui.appsShow = d.appsshow; render(true); }
   else if (d.report) openReport(d.report, d.title);
   else if (d.aioshow) { ui.aioShow = d.aioshow; render(true); }

@@ -1633,6 +1633,10 @@ td.acts .btn + .btn {
   background: var(--elevated);
 }
 
+.table-wrap td a {
+  overflow-wrap: anywhere;
+}
+
 /* Inside a card the scroll region is a rule, not a second card. */
 .card > .table-wrap {
   border: 0;
@@ -2319,7 +2323,8 @@ th {
 .progress {
   height: 3px;
   background: var(--inset);
-  overflow: hidden;
+  overflow: clip;
+  max-width: 100%;
 }
 
 .progress i {
@@ -3489,16 +3494,15 @@ details.pf-disclosure.pf-box {
   }
   td.acts {
     white-space: normal;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-    justify-content: flex-end;
+    text-align: right;
+    min-width: 220px;
   }
   td.acts .btn {
+    margin: 2px 0 2px 4px;
     padding: 6px 8px;
   }
   td.acts .btn + .btn {
-    margin-left: 0;
+    margin-left: 4px;
   }
 }
 
@@ -3530,10 +3534,13 @@ details.pf-disclosure.pf-box {
     position: sticky;
     top: 0;
     z-index: 10;
+    min-width: 0;
+    max-width: 100%;
   }
   .mobile-nav .nav {
     width: auto;
     white-space: nowrap;
+    flex-shrink: 0;
   }
   main {
     padding: 20px 16px 52px;

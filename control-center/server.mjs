@@ -249,20 +249,20 @@ const ACTIONS = [
 Use ONLY real facts from the candidate's uploaded Base Resume (\`../local-data/base-resume/base-resume.txt\`), \`../control-center/profile/facts.json\`, and \`career-ops/cv.md\` (never invent roles, metrics, or skills).
 If the candidate gave a specific question below, answer it concisely and ready to paste into the form. If they didn't give a question yet, briefly summarize the role's key requirements and ask what form question(s) they want answered.`,
     desc: "Answers custom application form questions for any job using your Base Resume and saved profile." },
-  { id: "ops-scan-ai", model: "sonnet", effort: "medium", repo: "ops", stage: "scan", icon: "spark", label: "Find jobs + AI summary", kind: "claude", prompt: "/career-ops scan", desc: "Searches for jobs, then Claude summarizes the best new matches." },
+  { id: "ops-scan-ai", model: "sonnet", effort: "medium", repo: "ops", stage: "scan", icon: "spark", label: "Find jobs + AI summary", kind: "claude", prompt: "/career-ops scan", desc: "Searches for jobs, then AI summarizes the best new matches." },
   // ai-job-search — free scripts
   { id: "aio-report", repo: "aio", stage: "outcome", icon: "chart", label: "Build my progress report", kind: "cmd", cmd: ["python3", "tools/html_report.py"], desc: "Creates an HTML page with charts of all your applications." },
   { id: "aio-updates", repo: "aio", stage: "setup", icon: "shield", label: "Check for updates", kind: "cmd", cmd: ["python3", "tools/check_upstream_updates.py"], desc: "Sees whether a newer version of ai-job-search is available." },
   // ai-job-search — AI
-  { id: "aio-scrape-ai", model: "sonnet", repo: "aio", stage: "scrape", primary: true, icon: "spark", label: "Find jobs for me", kind: "claude", prompt: "/scrape", desc: "Claude searches job sites for roles that match your profile." },
-  { id: "aio-rank-ai", model: "sonnet", effort: "medium", repo: "aio", stage: "rank", primary: true, icon: "spark", label: "Rank the jobs found", kind: "claude", prompt: "/rank", desc: "Claude scores every job it found and gives you a shortlist, best first." },
-  { id: "aio-apply-ai", repo: "aio", stage: "apply", primary: true, icon: "spark", label: "Prepare an application", kind: "claude", prompt: "/apply", input: "url", desc: "Pick a job. Claude checks the fit, asks you a few questions, then writes a tailored CV and cover letter." },
+  { id: "aio-scrape-ai", model: "sonnet", repo: "aio", stage: "scrape", primary: true, icon: "spark", label: "Find jobs for me", kind: "claude", prompt: "/scrape", desc: "AI searches job sites for roles that match your profile." },
+  { id: "aio-rank-ai", model: "sonnet", effort: "medium", repo: "aio", stage: "rank", primary: true, icon: "spark", label: "Rank the jobs found", kind: "claude", prompt: "/rank", desc: "AI scores every job it found and gives you a shortlist, best first." },
+  { id: "aio-apply-ai", repo: "aio", stage: "apply", primary: true, icon: "spark", label: "Prepare an application", kind: "claude", prompt: "/apply", input: "url", desc: "Pick a job. AI checks the fit, asks you a few questions, then writes a tailored CV and cover letter." },
   { id: "aio-fill-form", model: "sonnet", repo: "aio", stage: "apply", primary: true, icon: "form", label: "Fill the application form", kind: "claude",
     prompt: `Read ${path.join(HERE, "prompts", "aio-fill-form.md")} and follow it for this job:`, addDir: path.join(HERE, "prompts"),
-    input: "url", lean: true, desc: "Pick a job. Claude fills its application form using your tailored CV and cover letter from “Prepare an application”. You press Submit." },
+    input: "url", lean: true, desc: "Pick a job. The agent fills its application form using your tailored CV and cover letter from “Prepare an application”. You press Submit." },
   { id: "aio-best-cv", repo: "aio", stage: "apply", icon: "file", label: "Build my best CV", kind: "cvbuild",
-    desc: "Claude writes your strongest general 2-page CV from your current profile (including what you've added here) in one step; the dashboard compiles it to PDF and checks it. Updates it in place if it already exists." },
-  { id: "aio-upskill-ai", model: "sonnet", repo: "aio", stage: "outcome", icon: "spark", label: "What skills should I learn?", kind: "claude", prompt: "/upskill", desc: "Claude compares your profile with the jobs you want and builds a learning plan." },
+    desc: "AI writes your strongest general 2-page CV from your current profile (including what you've added here) in one step; the dashboard compiles it to PDF and checks it. Updates it in place if it already exists." },
+  { id: "aio-upskill-ai", model: "sonnet", repo: "aio", stage: "outcome", icon: "spark", label: "What skills should I learn?", kind: "claude", prompt: "/upskill", desc: "AI compares your profile with the jobs you want and builds a learning plan." },
 ];
 // Self-test conversation (only with CC_SELFTEST=1): cheap model, no tools, checks the chat round-trip.
 if (process.env.CC_SELFTEST) ACTIONS.push({ id: "selftest", repo: "ops", stage: "setup", icon: "spark", label: "Self-test", kind: "claude", model: process.env.CC_SELFTEST_MODEL || "haiku",
