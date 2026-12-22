@@ -332,8 +332,8 @@ export function createProfileStore({ dir, repos }) {
       const fact = { id: crypto.randomUUID(), ...f, addedAt: new Date().toISOString(), source };
       facts.push(fact);
       save(facts);
-      sync();
-      return { added: fact, label };
+      const { results } = sync();
+      return { added: fact, label, results };
     },
     update(id, input) {
       const facts = load();

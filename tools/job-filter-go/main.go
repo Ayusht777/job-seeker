@@ -23,6 +23,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,26 +55,28 @@ type Item struct {
 }
 
 type Input struct {
-	PreferIndia    bool     `json:"preferIndia"`
-	IsEarlyCareer  bool     `json:"isEarlyCareer"`
-	SkillTokens    []string `json:"skillTokens"`
-	CandidateLimit int      `json:"candidateLimit"`
-	FinalLimit     int      `json:"finalLimit"`
-	Concurrency    int      `json:"concurrency"`
-	Items          []Item   `json:"items"`
+	PreferIndia       bool     `json:"preferIndia"`
+	IsEarlyCareer     bool     `json:"isEarlyCareer"`
+	YearsOfExperience float64  `json:"yearsOfExperience"`
+	SkillTokens       []string `json:"skillTokens"`
+	CandidateLimit    int      `json:"candidateLimit"`
+	FinalLimit        int      `json:"finalLimit"`
+	Concurrency       int      `json:"concurrency"`
+	Items             []Item   `json:"items"`
 }
 
 type Candidate struct {
-	URL         string `json:"url"`
-	Company     string `json:"company"`
-	Role        string `json:"role"`
-	Location    string `json:"location"`
-	Posted      string `json:"posted"`
-	Region      string `json:"region"`
-	PreScore    int    `json:"preScore"`
-	Score       int    `json:"score"`
-	FetchStatus string `json:"fetchStatus,omitempty"`
-	JDExcerpt   string `json:"jdExcerpt,omitempty"`
+	URL              string  `json:"url"`
+	Company          string  `json:"company"`
+	Role             string  `json:"role"`
+	Location         string  `json:"location"`
+	Posted           string  `json:"posted"`
+	Region           string  `json:"region"`
+	PreScore         int     `json:"preScore"`
+	Score            int     `json:"score"`
+	MinYearsRequired float64 `json:"minYearsRequired,omitempty"`
+	FetchStatus      string  `json:"fetchStatus,omitempty"`
+	JDExcerpt        string  `json:"jdExcerpt,omitempty"`
 }
 
 type ProgressEvent struct {
@@ -117,7 +120,8 @@ var roleSignals = []struct {
 
 var (
 	indiaLocationRe = regexp.MustCompile(`(?i)\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|ncr|gurgaon|gurugram|noida|chennai)\b`)
-	remoteLocRe     = regexp.MustCompile(`(?i)\b(remote|anywhere|distributed)\b`)
+	remoteLocRe     = regexp.MustCompile(`(?i)\b(remote|anywhere|worldwide|distributed)\b`)
+	geoLockedRe     = regexp.MustCompile(`(?i)\b(us|usa|u\.s\.|u\.s\.a\.|united states|north america|americas|latam|canada|uk|u\.k\.|united kingdom|england|london|eu|europe|emea|dach|nordics|anz|australia|sydney|melbourne|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|ireland|dublin|poland|portugal|italy|sweden|denmark|norway|finland|switzerland|zurich|austria|belgium|singapore|japan|tokyo|korea|china|brazil|mexico|argentina|colombia|israel|tel aviv|uae|dubai|south africa|new zealand|est|pst|cst|mst|cet|cest|bst|aest|us timezones?)\b`)
 	seniorRoleRe    = regexp.MustCompile(`(?i)\b(senior|sr\.?|lead|iii|3)\b`)
 )
 
@@ -179,25 +183,32 @@ func sieveItems(items []Item, preferIndia, isEarlyCareer bool, skillTokens []str
 			lowRole := strings.ToLower(role)
 			for _, rawTok := range skillTokens {
 				tok := strings.ToLower(strings.TrimSpace(rawTok))
-				if len([]rune(tok)) >= 2 && strings.Contains(lowRole, tok) {
+				if len([]rune(tok)) >= 2 && containsToken(lowRole, tok) {
 					score += 10
 					break
 				}
 			}
 		}
+		isIndia := item.Region == "india" || indiaLocationRe.MatchString(loc)
+		isGeoLocked := geoLockedRe.MatchString(loc) && !indiaLocationRe.MatchString(loc)
+		isGlobalRemote := !isGeoLocked && (item.Region == "remote" || remoteLocRe.MatchString(loc))
+		region := item.Region
+		if isGeoLocked {
+			region = "abroad"
+		}
 		if preferIndia {
-			if item.Region == "india" || indiaLocationRe.MatchString(loc) {
+			if isIndia {
 				score += 26
-			} else if item.Region == "remote" || remoteLocRe.MatchString(loc) {
+			} else if isGlobalRemote {
 				score += 18
 			} else {
 				score -= 6
 			}
-		} else if item.Region == "remote" {
+		} else if isGlobalRemote {
 			score += 12
 		}
 		if isEarlyCareer && seniorRoleRe.MatchString(role) {
-			score -= 10
+			score -= 30
 		}
 		if strings.TrimSpace(item.Posted) != "" {
 			if postedAt, ok := parsePosted(item.Posted); ok {
@@ -220,7 +231,7 @@ func sieveItems(items []Item, preferIndia, isEarlyCareer bool, skillTokens []str
 				Role:     role,
 				Location: loc,
 				Posted:   strings.TrimSpace(item.Posted),
-				Region:   item.Region,
+				Region:   region,
 				PreScore: score,
 				Score:    score,
 			})
@@ -825,11 +836,74 @@ func isDeadText(s string) bool {
 }
 
 var (
-	yearsWallRe    = regexp.MustCompile(`(?i)(\b(8|9|10|11|12)\s*\+\s*years?\b|\b(8|9|10|11|12)\s+years?\b|\b(at least|minimum|min\.?)\s+(8|9|10|11|12)\+?\s+years?\b)`)
-	clearanceRe    = regexp.MustCompile(`(?i)(u\.?s\.?\s+citizen(ship)?\s+(is\s+)?required|must\s+be\s+(a\s+)?u\.?s\.?\s+citizen|security\s+clearance|ts\s*/\s*sci)`)
-	requirementsRe = regexp.MustCompile(`(?i)(requirements|qualifications|what you('|’)?ll (need|do|bring)|must[- ]have|responsibilities|about (the )?role|you will|skills|experience|tech stack|technologies)`)
-	blockedPageRe  = regexp.MustCompile(`(?i)(just a moment\.\.\.|attention required!|access denied|enable javascript and cookies to continue|verify you are human|please log in to continue|sign in to continue|login required)`)
+	yearsWallRe        = regexp.MustCompile(`(?i)(\b(8|9|10|11|12)\s*\+\s*years?\b|\b(8|9|10|11|12)\s+years?\b|\b(at least|minimum|min\.?)\s+(8|9|10|11|12)\+?\s+years?\b)`)
+	yearsRangeRe       = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?)\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)\b`)
+	yearsPlusOrQualRe  = regexp.MustCompile(`(?i)(?:\b(?:at\s+least|minimum(?:\s+of)?|min\.?|requires?|requiring)\s+)?(\d+(?:\.\d+)?)\s*\+\s*(?:years?|yrs?)\b|\b(?:at\s+least|minimum(?:\s+of)?|min\.?)\s+(\d+(?:\.\d+)?)\s+(?:years?|yrs?)\b|\b(\d+(?:\.\d+)?)\s+(?:years?|yrs?)\s+(?:of\s+)?(?:[a-z/,&-]+\s+){0,4}(?:experience|background|expertise|proficiency|hands-on|working|building|developing)\b`)
+	companyAgePhraseRe = regexp.MustCompile(`(?i)\b(?:in\s+business|of\s+business|in\s+operation|of\s+history|track\s+record|since\s+\d{4}|years?\s+ago|years?\s+old|celebrating|established|serving\s+(?:customers|clients)|helping\s+companies|market\s+leader|industry\s+leader|of\s+excellence|vesting)\b`)
+	expIntentPhraseRe  = regexp.MustCompile(`(?i)\b(?:experience|qualifications?|requirements?|must\s+have|you\s+(?:have|bring)|candidate)\b`)
+	clearanceRe        = regexp.MustCompile(`(?i)(u\.?s\.?\s+citizen(ship)?\s+(is\s+)?required|must\s+be\s+(a\s+)?u\.?s\.?\s+citizen|security\s+clearance|ts\s*/\s*sci)`)
+	requirementsRe     = regexp.MustCompile(`(?i)(requirements|qualifications|what you('|’)?ll (need|do|bring)|must[- ]have|responsibilities|about (the )?role|you will|skills|experience|tech stack|technologies)`)
+	blockedPageRe      = regexp.MustCompile(`(?i)(just a moment\.\.\.|attention required!|access denied|enable javascript and cookies to continue|verify you are human|please log in to continue|sign in to continue|login required)`)
 )
+
+func hasCompanyAgeContext(text string, start, end int) bool {
+	winStart := start - 40
+	if winStart < 0 {
+		winStart = 0
+	}
+	winEnd := end + 50
+	if winEnd > len(text) {
+		winEnd = len(text)
+	}
+	window := text[winStart:winEnd]
+	return companyAgePhraseRe.MatchString(window) && !expIntentPhraseRe.MatchString(window)
+}
+
+// extractMinYears extracts the minimum years of experience required from a JD,
+// ignoring company-age phrases such as "10 years in business".
+func extractMinYears(text string) (float64, bool) {
+	if strings.TrimSpace(text) == "" {
+		return 0, false
+	}
+	best := 0.0
+	found := false
+	consider := func(raw string, start, end int) {
+		if raw == "" || hasCompanyAgeContext(text, start, end) {
+			return
+		}
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || v <= 0 || v > 25 {
+			return
+		}
+		if !found || v > best {
+			best = v
+			found = true
+		}
+	}
+	rangeSpans := yearsRangeRe.FindAllStringSubmatchIndex(text, -1)
+	for _, m := range rangeSpans {
+		consider(text[m[2]:m[3]], m[0], m[1])
+	}
+	inRangeSpan := func(pos int) bool {
+		for _, r := range rangeSpans {
+			if pos >= r[0] && pos < r[1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range yearsPlusOrQualRe.FindAllStringSubmatchIndex(text, -1) {
+		for g := 2; g < len(m); g += 2 {
+			if m[g] >= 0 && m[g+1] > m[g] {
+				if !inRangeSpan(m[g]) {
+					consider(text[m[g]:m[g+1]], m[0], m[1])
+				}
+				break
+			}
+		}
+	}
+	return best, found
+}
 
 // looksBlockedOrLogin detects 200-status WAF challenge or login pages so they
 // are kept as title_only instead of being mistaken for a JD (or dropped).
@@ -883,10 +957,16 @@ func containsToken(text, token string) bool {
 // Skills add +6 each up to +42 (7 skills). Hidden senior experience walls and
 // strict non-India clearance requirements are penalized.
 func scoreJD(text string, skillTokens []string, preferIndia, isEarlyCareer bool) (int, []string) {
-	delta := 0
+	delta, matched, _, _, _ := scoreJDWithExperience(text, skillTokens, preferIndia, isEarlyCareer, 0)
+	return delta, matched
+}
+
+// scoreJDWithExperience scores a JD, compares extracted minimum years against
+// yearsOfExperience (when > 0), and flags exclusion when minYears > years + 1.5.
+func scoreJDWithExperience(text string, skillTokens []string, preferIndia, isEarlyCareer bool, yearsOfExperience float64) (delta int, matched []string, minYears float64, hasMinYears bool, exclude bool) {
 	low := strings.ToLower(text)
 	seen := make(map[string]bool, len(skillTokens))
-	matched := make([]string, 0, 7)
+	matched = make([]string, 0, 7)
 	for _, raw := range skillTokens {
 		tok := strings.ToLower(strings.TrimSpace(raw))
 		if tok == "" || len([]rune(tok)) < 2 || seen[tok] {
@@ -901,16 +981,23 @@ func scoreJD(text string, skillTokens []string, preferIndia, isEarlyCareer bool)
 		}
 	}
 	delta += 6 * len(matched)
-	if isEarlyCareer && yearsWallRe.MatchString(text) {
+	minYears, hasMinYears = extractMinYears(text)
+	if yearsOfExperience > 0 && hasMinYears {
+		if minYears > yearsOfExperience+1.5 {
+			exclude = true
+		} else if minYears > yearsOfExperience {
+			delta -= 20
+		}
+	} else if isEarlyCareer && yearsWallRe.MatchString(text) {
 		delta -= 25
 	}
 	if preferIndia && clearanceRe.MatchString(text) {
 		delta -= 40
 	}
-	return delta, matched
+	return delta, matched, minYears, hasMinYears, exclude
 }
 
-// buildExcerpt returns a compact ~500-rune snippet centered on requirements or
+// buildExcerpt returns a compact ~900-rune snippet centered on requirements or
 // stack lines.
 func buildExcerpt(text string) string {
 	norm := strings.Join(strings.Fields(text), " ")
@@ -918,14 +1005,14 @@ func buildExcerpt(text string) string {
 		return ""
 	}
 	runes := []rune(norm)
-	const maxRunes = 500
+	const maxRunes = 900
 	if len(runes) <= maxRunes {
 		return norm
 	}
 	low := strings.ToLower(norm)
 	startByte := 0
 	if loc := requirementsRe.FindStringIndex(low); loc != nil {
-		startByte = loc[0] - 80
+		startByte = loc[0] - 40
 	}
 	if startByte < 0 {
 		startByte = 0
@@ -1056,30 +1143,36 @@ func fetchJobDescription(ctx context.Context, client *http.Client, limiters *hos
 
 // ---------- Stage 2 concurrent pool ----------
 
-func scoreCandidate(ctx context.Context, client *http.Client, limiters *hostLimiterRegistry, cand Candidate, skillTokens []string, preferIndia, isEarlyCareer bool) (Candidate, bool, bool) {
+func scoreCandidate(ctx context.Context, client *http.Client, limiters *hostLimiterRegistry, cand Candidate, skillTokens []string, preferIndia, isEarlyCareer bool, yearsOfExperience float64) (Candidate, bool, bool, bool) {
 	res := fetchJobDescription(ctx, client, limiters, cand.URL)
 	out := cand
 	switch res.status {
 	case "dead":
-		return out, true, false
+		return out, true, false, false
 	case "jd":
-		delta, _ := scoreJD(res.text, skillTokens, preferIndia, isEarlyCareer)
+		delta, _, minYears, hasMinYears, exclude := scoreJDWithExperience(res.text, skillTokens, preferIndia, isEarlyCareer, yearsOfExperience)
+		if exclude {
+			return out, false, true, true
+		}
 		out.Score = out.PreScore + delta
+		if hasMinYears {
+			out.MinYearsRequired = minYears
+		}
 		out.FetchStatus = "jd"
 		out.JDExcerpt = buildExcerpt(res.text)
-		return out, false, true
+		return out, false, true, false
 	default:
 		out.Score = out.PreScore
 		out.FetchStatus = "title_only"
-		return out, false, false
+		return out, false, false, false
 	}
 }
 
 type progressFn func(done, total, live, dead int)
 
-func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurrency int, skillTokens []string, preferIndia, isEarlyCareer bool, onProgress progressFn) (alive []Candidate, fetched int, dead int) {
+func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurrency int, skillTokens []string, preferIndia, isEarlyCareer bool, yearsOfExperience float64, onProgress progressFn) (alive []Candidate, fetched int, dead int, excludedByYears int) {
 	if len(candidates) == 0 {
-		return []Candidate{}, 0, 0
+		return []Candidate{}, 0, 0, 0
 	}
 	if concurrency <= 0 {
 		concurrency = defaultConcurrency
@@ -1095,9 +1188,10 @@ func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurren
 
 	idxCh := make(chan int)
 	type outcome struct {
-		cand    Candidate
-		dead    bool
-		fetched bool
+		cand     Candidate
+		dead     bool
+		fetched  bool
+		excluded bool
 	}
 	resCh := make(chan outcome)
 
@@ -1107,9 +1201,9 @@ func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurren
 		go func() {
 			defer wg.Done()
 			for idx := range idxCh {
-				c, isDead, isFetched := scoreCandidate(ctx, client, limiters, candidates[idx], skillTokens, preferIndia, isEarlyCareer)
+				c, isDead, isFetched, isExcluded := scoreCandidate(ctx, client, limiters, candidates[idx], skillTokens, preferIndia, isEarlyCareer, yearsOfExperience)
 				select {
-				case resCh <- outcome{cand: c, dead: isDead, fetched: isFetched}:
+				case resCh <- outcome{cand: c, dead: isDead, fetched: isFetched, excluded: isExcluded}:
 				case <-ctx.Done():
 					return
 				}
@@ -1137,6 +1231,11 @@ func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurren
 		done++
 		if out.dead {
 			dead++
+		} else if out.excluded {
+			excludedByYears++
+			if out.fetched {
+				fetched++
+			}
 		} else {
 			alive = append(alive, out.cand)
 			if out.fetched {
@@ -1147,7 +1246,7 @@ func fetchScoreCandidates(ctx context.Context, candidates []Candidate, concurren
 			onProgress(done, len(candidates), done-dead, dead)
 		}
 	}
-	return alive, fetched, dead
+	return alive, fetched, dead, excludedByYears
 }
 
 func sortCandidates(cands []Candidate) {
@@ -1202,10 +1301,12 @@ func main() {
 	if len(sieved) > 0 {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		alive, fetched, dead = fetchScoreCandidates(ctx, sieved, in.Concurrency, in.SkillTokens, in.PreferIndia, in.IsEarlyCareer,
+		var excludedByYears int
+		alive, fetched, dead, excludedByYears = fetchScoreCandidates(ctx, sieved, in.Concurrency, in.SkillTokens, in.PreferIndia, in.IsEarlyCareer, in.YearsOfExperience,
 			func(done, total, live, dead int) {
 				writeJSONLine(ProgressEvent{Type: "progress", Done: done, Total: total, Live: live, Dead: dead})
 			})
+		excluded += excludedByYears
 	}
 	sortCandidates(alive)
 	if len(alive) > in.FinalLimit {

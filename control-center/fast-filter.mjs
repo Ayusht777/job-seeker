@@ -6,6 +6,29 @@ import path from "node:path";
 
 import { readOptional } from "../lib/utils.mjs";
 
+export const INDIA_LOCATION_RE = /\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|ncr|gurgaon|gurugram|noida|chennai)\b/i;
+export const REMOTE_LOCATION_RE = /\b(?:remote|anywhere|worldwide|distributed)\b/i;
+export const GEO_LOCKED_RE = /\b(us|usa|u\.s\.|u\.s\.a\.|united states|north america|americas|latam|canada|uk|u\.k\.|united kingdom|england|london|eu|europe|emea|dach|nordics|anz|australia|sydney|melbourne|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|ireland|dublin|poland|portugal|italy|sweden|denmark|norway|finland|switzerland|zurich|austria|belgium|singapore|japan|tokyo|korea|china|brazil|mexico|argentina|colombia|israel|tel aviv|uae|dubai|south africa|new zealand|est|pst|cst|mst|cet|cest|bst|aest|us timezones?)\b/i;
+
+function isWordChar(ch) {
+  return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9");
+}
+
+export function containsWordToken(text, token) {
+  if (!token || token.length > text.length) return false;
+  let start = 0;
+  while (start <= text.length - token.length) {
+    const idx = text.indexOf(token, start);
+    if (idx < 0) return false;
+    const end = idx + token.length;
+    const beforeOk = idx === 0 || !isWordChar(text[idx - 1]);
+    const afterOk = end >= text.length || !isWordChar(text[end]);
+    if (beforeOk && afterOk) return true;
+    start = idx + 1;
+  }
+  return false;
+}
+
 const EXCLUDE_TITLE_RE = /\b(?:staff|principal|distinguished|director|vice president|vp\b|chief\b|head of|engineering manager|product manager|project manager|program manager|account executive|sales|recruiter|talent|counsel|legal|attorney|payroll|accounting|finance manager|nurse|physician|ios\b|android\b|flutter|swift\b|embedded|firmware|silicon|fpga|asic|hardware engineer|mechanical|civil engineer|marketing|brand|ux designer|graphic designer)\b/i;
 
 const ROLE_SIGNALS = [
@@ -59,7 +82,7 @@ export function buildCandidateSummary(rootDir) {
   if (!brief && baseResume) parts.push("Base resume excerpt:\n" + baseResume.slice(0, 1400));
 
   const summary = parts.join("\n\n").slice(0, 2600);
-  return { summary, preferIndia, isEarlyCareer, skillTokens };
+  return { summary, preferIndia, isEarlyCareer, years, skillTokens };
 }
 
 export function preFilterPipelineJobs(items, candidate, { limit = 55 } = {}) {
@@ -81,19 +104,23 @@ export function preFilterPipelineJobs(items, candidate, { limit = 55 } = {}) {
     if (candidate?.skillTokens?.size) {
       const low = role.toLowerCase();
       for (const tok of candidate.skillTokens) {
-        if (tok.length >= 2 && low.includes(tok)) { score += 10; break; }
+        if (tok.length >= 2 && containsWordToken(low, tok)) { score += 10; break; }
       }
     }
+    const isIndia = item.region === "india" || INDIA_LOCATION_RE.test(loc);
+    const isGeoLocked = GEO_LOCKED_RE.test(loc) && !INDIA_LOCATION_RE.test(loc);
+    const isGlobalRemote = !isGeoLocked && (item.region === "remote" || REMOTE_LOCATION_RE.test(loc));
+    const effectiveRegion = isGeoLocked ? "abroad" : item.region;
     if (candidate?.preferIndia) {
-      if (item.region === "india" || /\bindia|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|ncr|gurgaon|gurugram|noida|chennai\b/i.test(loc)) score += 26;
-      else if (item.region === "remote" || /\bremote|anywhere|distributed\b/i.test(loc)) score += 18;
+      if (isIndia) score += 26;
+      else if (isGlobalRemote) score += 18;
       else score -= 6;
-    } else if (item.region === "remote") {
+    } else if (isGlobalRemote) {
       score += 12;
     }
 
     if (candidate?.isEarlyCareer && /\b(?:senior|sr\.?|lead|iii|3)\b/i.test(role)) {
-      score -= 10;
+      score -= 30;
     }
 
     if (item.posted) {
@@ -105,7 +132,7 @@ export function preFilterPipelineJobs(items, candidate, { limit = 55 } = {}) {
       }
     }
 
-    if (score >= 12) scored.push({ ...item, company, role, preScore: score });
+    if (score >= 12) scored.push({ ...item, company, role, region: effectiveRegion, preScore: score });
     else excluded++;
   }
 
@@ -130,8 +157,9 @@ export function preFilterPipelineJobs(items, candidate, { limit = 55 } = {}) {
 export function buildFilterPrompt(candidateSummary, candidates) {
   const lines = candidates.map((c, idx) => {
     const base = `${idx} | ${c.company} | ${c.role} | ${c.location || c.region || "unspecified"} | ${c.posted || "recent"}`;
+    const yrs = Number.isFinite(c.minYearsRequired) && c.minYearsRequired > 0 ? ` | min_yrs: ${c.minYearsRequired}` : "";
     const jd = typeof c.jdExcerpt === "string" ? c.jdExcerpt.replace(/\s+/g, " ").trim() : "";
-    return jd ? `${base} | JD: ${jd.slice(0, 280)}` : base;
+    return jd ? `${base}${yrs} | JD: ${jd.slice(0, 900)}` : `${base}${yrs}`;
   }).join("\n");
 
   return `Do NOT call any tools, read files, or run shell commands. Respond immediately in a single JSON message using ONLY the candidate profile and job list below.

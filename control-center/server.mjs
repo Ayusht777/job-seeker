@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createProfileStore } from "./profile-sync.mjs";
 import { usageReport } from "./usage.mjs";
 import { gatherInputs, systemPrompt as cvSystemPrompt, firstMessage as cvFirstMessage, extractLatex, extractHtml, compileAndCheck } from "./cv-build.mjs";
-import { buildCandidateSummary, preFilterPipelineJobs, buildFilterPrompt, parseFilterResponse, mergeShortlistResults } from "./fast-filter.mjs";
+import { buildCandidateSummary, preFilterPipelineJobs, buildFilterPrompt, parseFilterResponse, mergeShortlistResults, GEO_LOCKED_RE } from "./fast-filter.mjs";
 import { scrapeJobsFromUrl, scrapeSingleJob } from "../lib/job-scraper.mjs";
 import {
   ENV_PATH,
@@ -37,6 +37,8 @@ import {
   listApplications,
   getApplication,
   updateApplicationStatus,
+  restoreApplicationState,
+  slugify,
   attachResumeVersion,
   getResumeVersionFile,
   getBaseResumeFile,
@@ -64,7 +66,7 @@ import {
 
 function getSheetConfig() {
   const saved = getSetting("google_sheet_config", null) || {};
-  const sheetUrl = String(saved.sheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+  const sheetUrl = String(saved.sheetUrl ?? DEFAULT_GOOGLE_SHEET_URL ?? "").trim();
   const info = extractGoogleSheetInfo(sheetUrl);
   return {
     sheetUrl,
@@ -90,7 +92,8 @@ function saveSheetConfig(patch = {}) {
 
 async function syncGoogleSheet(overrideUrl) {
   const cur = getSheetConfig();
-  const targetUrl = String(overrideUrl || cur.sheetUrl || DEFAULT_GOOGLE_SHEET_URL).trim();
+  const targetUrl = String(overrideUrl ?? cur.sheetUrl ?? DEFAULT_GOOGLE_SHEET_URL ?? "").trim();
+  if (!targetUrl) throw new Error("No Google Sheet URL configured — add your sheet URL first.");
   const info = extractGoogleSheetInfo(targetUrl);
   if (!info) throw new Error("Valid Google Sheets https://docs.google.com/spreadsheets/d/... URL required");
   const ac = new AbortController();
@@ -471,7 +474,7 @@ const CHAT_NOTE = [
 ].join(" ");
 const AUTO_APPLY_NOTE = [
   ...CHAT_NOTE_BASE,
-  "The candidate has explicitly verified and approved this job for auto-apply. Fill all required fields from their profile/CV, upload the tailored PDFs, and submit the application if no login wall, CAPTCHA, or unknown required field blocks you.",
+  "The candidate has explicitly verified and confirmed this single job for auto-apply. For this one confirmed job only, this instruction explicitly overrides the never-submit / stop-before-Submit step in career-ops modes/apply.md (and any similar instruction to pause before clicking Submit): fill all required fields from their profile/CV, upload the tailored PDFs, and submit this one application if no login wall, CAPTCHA, or unknown required field blocks you. Do not submit any other job.",
 ].join(" ");
 // Lets a conversation hand new facts about the candidate to the dashboard, which saves them to
 // "My profile" and writes them into both tools. Built per conversation so it lists the current jobs.
@@ -652,14 +655,33 @@ function captureFacts(job, text) {
     const raw = line.slice(at + FACT_TAG.length).trim().replace(/`+$/, "");
     try {
       const r = profile.addFromChat(JSON.parse(raw), { jobId: job.id, label: job.label });
-      if (r.added) emit(job, JSON.stringify({ id: r.added.id, type: r.added.type, title: r.added.title, detail: r.added.detail, employer: r.added.employer }), "fact");
-      else emit(job, `Already in your profile: ${r.label}`, "sys");
+      if (r.added) {
+        const failed = Object.values(r.results || {}).filter((x) => x && x.ok === false);
+        if (failed.length) {
+          const detail = failed.map((x) => `${x.label || x.tool}: ${x.error || "failed"}`).join("; ");
+          emit(job, `Saved "${r.label}" to your profile, but couldn't sync to all tool files (${detail})`, "err");
+        } else {
+          emit(job, JSON.stringify({ id: r.added.id, type: r.added.type, title: r.added.title, detail: r.added.detail, employer: r.added.employer }), "fact");
+        }
+      } else emit(job, `Already in your profile: ${r.label}`, "sys");
     } catch (e) { emit(job, `Couldn't save a profile fact: ${e.message}`, "err"); }
   }
   return keep.join("\n").replace(/\n{3,}/g, "\n\n");
 }
 
-function pickModel(action, pref) {
+function agyModelEffortSuffix(model) {
+  const m = String(model || "").trim().match(/-(none|low|medium|high|xhigh|max)$/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function resolveAgyEffort(model, effort) {
+  if (!effort) return null;
+  const suffix = agyModelEffortSuffix(model);
+  if (suffix && suffix !== effort) return null;
+  return effort;
+}
+
+function pickModel(action, pref, effort = null) {
   const models = currentModelsSync();
   if (pref && pref !== "smart") {
     const exact = models.find((m) => m.id === pref);
@@ -668,7 +690,13 @@ function pickModel(action, pref) {
   }
   if (getAgentProvider() === "agy") {
     if (models.length) {
-      const wantFast = pref === "sonnet" || (!pref || pref === "smart") && (action.model === "sonnet" || action.model === "haiku");
+      const targetEffort = validEffort(effort || action?.effort || null, capsForProvider("agy"));
+      if (targetEffort) {
+        const suffixRe = new RegExp(`-${targetEffort}$`, "i");
+        const matched = models.find((m) => suffixRe.test(m.id));
+        if (matched) return matched.id;
+      }
+      const wantFast = pref === "sonnet" || (!pref || pref === "smart") && (action?.model === "sonnet" || action?.model === "haiku");
       if (wantFast) {
         return (models.find((m) => /medium|low|flash|mini|lite/i.test(m.id)) || models[0]).id;
       }
@@ -678,7 +706,7 @@ function pickModel(action, pref) {
   }
   if (pref === "opus") return "opus";
   if (pref === "sonnet") return "sonnet";
-  return action.model || null; // null = your default model
+  return action?.model || null; // null = your default model
 }
 const TRACKED_JOB_ACTIONS = new Set(["ops-eval-url-ai", "ops-fill-form", "ops-auto-apply", "aio-apply-ai", "aio-fill-form"]);
 const ALLOWED_RESUME_EXTS = new Set([".pdf", ".docx", ".md", ".txt", ".tex"]);
@@ -803,7 +831,8 @@ function agentArgv(action, mode, resumeId, model, context = {}, effortOverride =
     const argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", agyMode, "-p="];
     if (action.addDir) argv.push("--add-dir", action.addDir);
     if (model && !["opus", "sonnet", "haiku"].includes(model)) argv.push("--model", model);
-    if (effort) argv.push("--effort", effort);
+    const agyEffort = resolveAgyEffort(model, effort);
+    if (agyEffort) argv.push("--effort", agyEffort);
     if (resumeId) argv.push("--conversation", resumeId);
     if (process.env.AGY_SETTINGS) argv.push("--settings", process.env.AGY_SETTINGS);
     return argv;
@@ -906,10 +935,10 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
     ? (input ? (action.input === "text" ? `${action.prompt}\n\n${action.id === "ops-fix-setup-ai" ? "Latest doctor.mjs output:" : "Job & question:"}\n\`\`\`\n${input}\n\`\`\`` : `${action.prompt} ${input}`) : action.prompt)
     : null;
   const prompt = rawPrompt && getAgentProvider() === "agy" ? `${rawPrompt}\n\n${agentNote(action, noteCtx)}` : rawPrompt;
-  const prefs = modelPrefsList();
-  const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart") : null;
-  const model = getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
   const chosenEffort = validEffort(effort, caps) || validEffort(action.effort, caps);
+  const prefs = modelPrefsList();
+  const rawModel = action.kind !== "cmd" ? pickModel(action, prefs.includes(modelPref) ? modelPref : "smart", chosenEffort) : null;
+  const model = getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(rawModel) ? null : rawModel;
   const argv = action.kind === "cmd" ? [...action.cmd, ...(input ? [input] : [])] : action.kind === "cvbuild" ? [] : agentArgv(action, mode, null, model, noteCtx, chosenEffort);
   const job = {
     id, actionId: action.id, label: action.label, repo: action.repo, stage: action.stage, kind: action.kind,
@@ -919,6 +948,7 @@ function startJob(action, { input, permissionMode, modelPref, effort }) {
     logStream: fs.createWriteStream(path.join(LOG_DIR, `${id}.log`), { flags: "a" }),
   };
   jobs.set(id, job);
+  saveHistory(job);
   if (action.kind === "cvbuild") { runCvBuild(job, model); return job; }
   if (action.kind === "fastfilter") { runFastFilter(job, model); return job; }
   if (action.kind === "cmd") emit(job, `$ ${argv.join(" ")}   (in ${repo.name})`, "sys");
@@ -940,7 +970,8 @@ function runCvBuild(job, model) {
   if (inp.mode === "latex" && !inp.template) { emit(job, "Couldn't find cv/main_example.tex in ai-job-search.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
   if (!inp.hasCandidateData) { emit(job, "No candidate resume or profile data found. Upload your Base Resume in My profile → Base Resume (or populate career-ops/cv.md) first.", "err"); job.status = "failed"; job.endedAt = Date.now(); saveHistory(job); notify(job, "end"); return; }
   const sysPrompt = cvSystemPrompt(inp.mode);
-  const effort = validEffort(job.effort);
+  const rawEffort = validEffort(job.effort);
+  const effort = getAgentProvider() === "agy" ? resolveAgyEffort(model, rawEffort) : rawEffort;
   const argv = getAgentProvider() === "agy"
     ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "auto", "--disable-slash-commands", "-p="]
     : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -1049,9 +1080,9 @@ function runCvBuild(job, model) {
   });
 }
 
-function getAllOpenPipelineRows() {
-  const pipe = read(path.join(REPOS.ops.dir, "data/pipeline.md")) || "";
-  const skips = loadSkips();
+function getAllOpenPipelineRows(pipeTxt, skipsObj) {
+  const pipe = pipeTxt ?? (read(path.join(REPOS.ops.dir, "data/pipeline.md")) || "");
+  const skips = skipsObj ?? loadSkips();
   return pendingLinesFromPipeline(pipe)
     .filter((l) => !isSkipped(skips, splitPipeFields(l)[0]))
     .map((l) => {
@@ -1062,7 +1093,8 @@ function getAllOpenPipelineRows() {
       const location = parts.slice(3).find((c) => c && !PIPE_META_RE.test(c)) || "";
       const posted = (l.match(/posted:\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
       return { url, company, role, location, posted, region: region(location) };
-    });
+    })
+    .sort((a, b) => REGION_ORDER[a.region] - REGION_ORDER[b.region] || (b.posted || "").localeCompare(a.posted || ""));
 }
 
 function getFilteredShortlist() {
@@ -1073,16 +1105,20 @@ function getFilteredShortlist() {
   try {
     const opsApps = mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")), TRACKER_ALIASES);
     for (const r of opsApps) {
-      if (r.url && /\b(?:applied|submitted|interview|offer|accepted|hired|pending|aplicad[oa]|enviad[oa])\b/i.test(String(r.status || ""))) {
-        appliedUrls.add(normUrl(r.url));
+      if (/\b(?:applied|submitted|interview|offer|accepted|hired|pending|aplicad[oa]|enviad[oa])\b/i.test(String(r.status || ""))) {
+        for (const u of extractUrls([r.url, r.applylink, r.notes].filter(Boolean).join(" "))) {
+          const nu = normUrl(u);
+          if (nu) appliedUrls.add(nu);
+        }
       }
     }
   } catch {}
   try {
-    const dbState = listTrackingState();
+    const dbState = listApplications();
     for (const a of dbState?.applications || []) {
-      if (a.norm_url && ["applied", "interview", "offer", "hired", "accepted", "skipped"].includes(String(a.status || "").toLowerCase())) {
-        appliedUrls.add(a.norm_url);
+      const nu = a.norm_url || (a.url ? normUrl(a.url) : "");
+      if (nu && ["applied", "interview", "offer", "hired", "accepted", "skipped"].includes(String(a.status || "").toLowerCase())) {
+        appliedUrls.add(nu);
       }
     }
   } catch {}
@@ -1221,21 +1257,28 @@ function runGoFilter(job, goBin, payload) {
   });
 }
 
+function buildFilterShardArgv(model, effort) {
+  const effectiveEffort = getAgentProvider() === "agy" ? resolveAgyEffort(model, effort) : effort;
+  const argv = getAgentProvider() === "agy"
+    ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "-p="]
+    : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project"];
+  if (effectiveEffort) argv.push("--effort", effectiveEffort);
+  if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
+  return argv;
+}
+
 // One headless AI turn scoring a shard of candidates. The child proc is
 // registered in job._childProcs so Stop/shutdown kills all shards.
 function runFilterShard(job, shardCandidates, candSummary, model, effort, shardLabel) {
   return new Promise((resolve) => {
-    if (job.status === "stopping" || job.status === "stopped") { resolve([]); return; }
+    if (job.status === "stopping" || job.status === "stopped") { resolve({ ok: false, label: shardLabel, matches: [], error: "stopped" }); return; }
     const prompt = buildFilterPrompt(candSummary, shardCandidates);
-    const argv = getAgentProvider() === "agy"
-      ? ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--disable-slash-commands", "-p="]
-      : ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-        "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "project"];
-    if (effort) argv.push("--effort", effort);
-    if (model && !(getAgentProvider() === "agy" && ["opus", "sonnet", "haiku"].includes(model))) argv.push("--model", model);
+    const argv = buildFilterShardArgv(model, effort);
     if (!onPath(argv[0])) {
-      emit(job, `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`, "err");
-      resolve([]);
+      const error = `${argv[0]} is not installed or not on PATH (AGENT_PROVIDER=${getAgentProvider()})`;
+      emit(job, error, "err");
+      resolve({ ok: false, label: shardLabel, matches: [], error });
       return;
     }
     job.argv = argv;
@@ -1247,14 +1290,14 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
       });
     } catch (e) {
       emit(job, `AI shard ${shardLabel} failed to start: ${e.message}`, "err");
-      resolve([]);
+      resolve({ ok: false, label: shardLabel, matches: [], error: e.message });
       return;
     }
     proc.stdin.on("error", () => {});
     trackChildProc(job, proc);
 
     let text = "", buf = "", handled = false, timer = null;
-    const settle = (matches) => {
+    const settle = (outcome) => {
       if (handled) return;
       handled = true;
       if (timer) clearTimeout(timer);
@@ -1263,12 +1306,12 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
         try { if (proc.exitCode === null && proc.signalCode === null) stopPid(proc.pid); } catch {}
       }, 5000);
       linger.unref?.();
-      resolve(matches);
+      resolve(outcome);
     };
     timer = setTimeout(() => {
       if (job.status !== "stopping" && job.status !== "stopped") emit(job, `AI shard ${shardLabel} timed out.`, "err");
       try { stopPid(proc.pid); } catch {}
-      settle([]);
+      settle({ ok: false, label: shardLabel, matches: [], error: "timed out" });
     }, 180000);
     timer.unref?.();
 
@@ -1276,8 +1319,11 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
 
     const handleTurn = () => {
       if (handled) return;
-      if (job.status === "stopping" || job.status === "stopped") { settle([]); return; }
-      settle(parseFilterResponse(text, shardCandidates));
+      if (job.status === "stopping" || job.status === "stopped") { settle({ ok: false, label: shardLabel, matches: [], error: "stopped" }); return; }
+      const matches = parseFilterResponse(text, shardCandidates);
+      const ok = matches.length > 0 || /\[\s*\]/.test(text);
+      if (!ok) emit(job, `[shard ${shardLabel}] could not parse a JSON shortlist response.`, "err");
+      settle({ ok, label: shardLabel, matches: ok ? matches : [], error: ok ? null : "unparseable response" });
     };
 
     proc.stdout.on("data", (d) => {
@@ -1291,10 +1337,9 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
         if (o.event === "result" && o.result) {
           if (!text && o.result.response) text = o.result.response;
           if ((o.result.status && o.result.status !== "SUCCESS") || o.result.error) {
-            if (job.status !== "stopping" && job.status !== "stopped") {
-              emit(job, `[shard ${shardLabel}] ${String(o.result.error || o.result.response || `agent status ${o.result.status || "error"}`).slice(0, 400)}`, "err");
-            }
-            settle([]);
+            const errMsg = String(o.result.error || o.result.response || `agent status ${o.result.status || "error"}`).slice(0, 400);
+            if (job.status !== "stopping" && job.status !== "stopped") emit(job, `[shard ${shardLabel}] ${errMsg}`, "err");
+            settle({ ok: false, label: shardLabel, matches: [], error: errMsg });
             continue;
           }
           handleTurn();
@@ -1304,10 +1349,9 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
           job.costUsd = (job.costUsd || 0) + (Number(o.total_cost_usd) || 0);
           if (!text && typeof o.result === "string") text = o.result;
           if ((o.status && o.status !== "SUCCESS") || o.is_error) {
-            if (job.status !== "stopping" && job.status !== "stopped") {
-              emit(job, `[shard ${shardLabel}] ${String(o.error || o.result || `agent status ${o.status || "error"}`).slice(0, 400)}`, "err");
-            }
-            settle([]);
+            const errMsg = String(o.error || o.result || `agent status ${o.status || "error"}`).slice(0, 400);
+            if (job.status !== "stopping" && job.status !== "stopped") emit(job, `[shard ${shardLabel}] ${errMsg}`, "err");
+            settle({ ok: false, label: shardLabel, matches: [], error: errMsg });
             continue;
           }
           handleTurn();
@@ -1316,17 +1360,20 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
     });
     proc.on("error", (e) => {
       if (job.status !== "stopping" && job.status !== "stopped") emit(job, `[shard ${shardLabel}] failed: ${e.message}`, "err");
-      settle([]);
+      settle({ ok: false, label: shardLabel, matches: [], error: e.message });
     });
     proc.on("close", (code) => {
-      if (job.status === "stopping" || job.status === "stopped") { settle([]); return; }
+      if (job.status === "stopping" || job.status === "stopped") { settle({ ok: false, label: shardLabel, matches: [], error: "stopped" }); return; }
       if (handled) return;
       if (buf.trim()) { text += buf; buf = ""; }
       if (text.trim()) {
-        settle(parseFilterResponse(text, shardCandidates));
+        const parsed = parseFilterResponse(text, shardCandidates);
+        const ok = code === 0 && (parsed.length > 0 || /\[\s*\]/.test(text));
+        if (!ok) emit(job, `[shard ${shardLabel}] exited with code ${code} without a valid shortlist response.`, "err");
+        settle({ ok, label: shardLabel, matches: ok ? parsed : [], error: ok ? null : `exit ${code}` });
       } else {
         emit(job, `[shard ${shardLabel}] exited with code ${code} and returned no matches.`, "err");
-        settle([]);
+        settle({ ok: false, label: shardLabel, matches: [], error: `exit ${code} (empty response)` });
       }
     });
     emit(job, `AI shard ${shardLabel}: scoring ${shardCandidates.length} candidates…`, "sys");
@@ -1334,7 +1381,7 @@ function runFilterShard(job, shardCandidates, candSummary, model, effort, shardL
       proc.stdin.write(JSON.stringify(streamUserPayload(prompt)) + "\n");
     } catch (e) {
       emit(job, `[shard ${shardLabel}] input error: ${e.message}`, "err");
-      settle([]);
+      settle({ ok: false, label: shardLabel, matches: [], error: e.message });
     }
   });
 }
@@ -1365,6 +1412,7 @@ async function runFastFilter(job, model) {
     const payload = {
       preferIndia: !!cand.preferIndia,
       isEarlyCareer: !!cand.isEarlyCareer,
+      yearsOfExperience: cand.years || 0,
       skillTokens: [...cand.skillTokens],
       candidateLimit: 120,
       finalLimit: 45,
@@ -1398,22 +1446,48 @@ async function runFastFilter(job, model) {
     return;
   }
 
-  const effort = validEffort(job.effort);
+  const rawEffort = validEffort(job.effort);
+  const effort = getAgentProvider() === "agy" ? resolveAgyEffort(model, rawEffort) : rawEffort;
   const shardCount = Math.max(1, Math.min(3, Math.ceil(candidates.length / 15)));
   const perShard = Math.ceil(candidates.length / shardCount);
   const shards = [];
   for (let i = 0; i < candidates.length; i += perShard) shards.push(candidates.slice(i, i + perShard));
   emit(job, `AI shortlist: ${shards.length} parallel shard(s) (${candidates.length} candidates) via ${getAgentProvider()} — curated shortlist only, no auto-apply.`, "sys");
-  const chunks = await Promise.all(
+  const shardResults = await Promise.all(
     shards.map((shard, i) =>
       runFilterShard(job, shard, cand.summary, model, effort, `${i + 1}/${shards.length}`).catch((e) => {
-        emit(job, `AI shard ${i + 1}/${shards.length} failed: ${e?.message || e}`, "err");
-        return [];
+        const msg = e?.message || String(e);
+        emit(job, `AI shard ${i + 1}/${shards.length} failed: ${msg}`, "err");
+        return { ok: false, label: `${i + 1}/${shards.length}`, matches: [], error: msg };
       })
     )
   );
   if (job.status === "stopping" || job.status === "stopped") { finishFastFilter(job, false, ""); return; }
+  const failedShards = shardResults.filter((r) => !r.ok);
+  const chunks = shardResults.filter((r) => r.ok).map((r) => r.matches);
   const matched = mergeShortlistResults(chunks, candidates);
+  if (failedShards.length) {
+    const failedLabels = failedShards.map((s) => s.label).join(", ");
+    const prev = getSetting("ops_ai_shortlist", null);
+    const hasPrev = Array.isArray(prev?.items) && prev.items.length > 0;
+    if (matched.length) {
+      const table = [
+        "| Fit | Company | Role | Location | Why it suits you |",
+        "| --- | --- | --- | --- | --- |",
+        ...matched.map((m) => `| ${m.fit}% (${m.verdict}) | ${m.company} | [${m.role}](${m.url}) | ${m.location || m.region} | ${m.reason} |`),
+      ].join("\n");
+      emit(job, table, "ai");
+    }
+    const kept = hasPrev
+      ? " Kept your previous saved shortlist instead of overwriting it with partial results."
+      : " Saved shortlist was not updated because the run was incomplete.";
+    finishFastFilter(
+      job,
+      false,
+      `AI filter incomplete: ${failedShards.length}/${shards.length} shard(s) failed (${failedLabels}).${kept}`
+    );
+    return;
+  }
   if (!matched.length) {
     finishFastFilter(job, false, "Could not parse any job matches from the AI shard responses.");
     return;
@@ -1518,7 +1592,6 @@ function lineCount(p) {
 
 // Where a job is, relative to the candidate (India-based): India first, then global remote, then abroad.
 const INDIA_RE = /\b(india|bengaluru|bangalore|pune|hyderabad|gurugram|gurgaon|noida|mumbai|chennai|delhi|ncr|kolkata|ahmedabad|jaipur|udaipur|kochi|coimbatore|chandigarh|indore|trivandrum|thiruvananthapuram)\b/i;
-const GEO_LOCKED_RE = /\b(us|usa|u\.s\.|u\.s\.a\.|united states|north america|americas|latam|canada|uk|u\.k\.|united kingdom|england|london|eu|europe|emea|dach|nordics|anz|australia|sydney|melbourne|germany|berlin|munich|france|paris|spain|madrid|barcelona|netherlands|amsterdam|ireland|dublin|poland|portugal|italy|sweden|denmark|norway|finland|switzerland|zurich|austria|belgium|singapore|japan|tokyo|korea|china|brazil|mexico|argentina|colombia|israel|tel aviv|uae|dubai|south africa|new zealand|est|pst|cst|mst|cet|cest|bst|aest|us timezones?)\b/i;
 const region = (loc = "") => (INDIA_RE.test(loc) ? "india" : (/\b(remote|anywhere|worldwide)\b/i.test(loc) && !GEO_LOCKED_RE.test(loc)) ? "remote" : "abroad");
 const REGION_ORDER = { india: 0, remote: 1, abroad: 2 };
 const PIPE_META_RE = /^(?:posted|trust|yrs|note|rank|score):\s*/i;
@@ -1575,18 +1648,9 @@ function opsState() {
   const d = REPOS.ops.dir;
   const pipe = read(path.join(d, "data/pipeline.md")) || "";
   const skips = loadSkips();
-  const openLines = pendingLinesFromPipeline(pipe).filter((l) => !isSkipped(skips, splitPipeFields(l)[0]));
-  const pending = openLines.length;
+  const mappedPending = getAllOpenPipelineRows(pipe, skips);
+  const pending = mappedPending.length;
   const processed = (pipe.match(/^- \[x\]/gim) || []).length;
-  const mappedPending = openLines.map((l) => {
-    const parts = splitPipeFields(l);
-    const url = parts[0] || "";
-    const company = parts[1] || "Unknown";
-    const role = parts[2] || "";
-    const location = parts.slice(3).find((c) => c && !PIPE_META_RE.test(c)) || "";
-    const posted = (l.match(/posted:\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
-    return { url, company, role, location, posted, region: region(location) };
-  }).sort((a, b) => REGION_ORDER[a.region] - REGION_ORDER[b.region] || (b.posted || "").localeCompare(a.posted || ""));
   const pendingItems = mappedPending.slice(0, 500);
   const today = Date.now();
   const fresh = { "This week": 0, "1–2 weeks": 0, "2–4 weeks": 0, "Older": 0, "Unknown": 0 };
@@ -1672,6 +1736,7 @@ function syncSkips() {
 // the same shape as a job you declined in a chat. Its scanner never re-adds a URL that is in the file,
 // and its pipeline only reads "- [ ]" lines. "Bring back" moves the original line back to Pending.
 const OPS_MARK = " | SKIP (skipped by candidate in the dashboard";
+const OPS_APPLIED_MARK = " | APPLIED (marked applied in dashboard, ";
 async function syncOpsSkips() {
   const skips = loadSkips();
   if (!Object.keys(skips).length) return;
@@ -1862,11 +1927,18 @@ function externalProcs() {
   });
 }
 
+const ACTIVE_JOB_STATUSES = new Set(["running", "waiting", "stopping", "finishing"]);
 function history() {
   const txt = read(HISTORY) || "";
   const byId = new Map();
   for (const l of txt.trim().split("\n").filter(Boolean)) { try { const r = JSON.parse(l); if (r?.id) { byId.delete(r.id); byId.set(r.id, r); } } catch {} }
-  return [...byId.values()].slice(-40).reverse();
+  return [...byId.values()].slice(-40).reverse().map((r) => {
+    const live = jobs.get(r.id);
+    if ((r.status === "running" || r.status === "stopping") && (!live || !ACTIVE_JOB_STATUSES.has(live.status))) {
+      return { ...r, status: "stopped" };
+    }
+    return r;
+  });
 }
 
 // ---------- HTTP ----------
@@ -2751,6 +2823,29 @@ async function readBody(req, res, maxBytes = 1e5) {
   }
 }
 
+const AUTO_APPLY_BLOCKED_STATUS_RE = /^(?:applied|submitted|interview|offer|rejected|aplicad[oa]|enviad[oa]|entrevista|oferta|rechazad[oa])(?:\b|[\s(/_-]|$)/i;
+function findAutoApplyBlockStatus(jobUrl) {
+  const k = normUrl(jobUrl);
+  if (!k) return null;
+  try {
+    const dbApp = listApplications().applications.find((a) => (a.norm_url || (a.url ? normUrl(a.url) : "")) === k);
+    if (dbApp && AUTO_APPLY_BLOCKED_STATUS_RE.test(String(dbApp.status || "").trim())) {
+      return String(dbApp.status).trim();
+    }
+  } catch {}
+  try {
+    const opsApps = mdTableRows(read(path.join(REPOS.ops.dir, "data/applications.md")), TRACKER_ALIASES);
+    for (const r of opsApps) {
+      const st = String(r.status || "").trim();
+      if (!AUTO_APPLY_BLOCKED_STATUS_RE.test(st)) continue;
+      if (extractUrls([r.url, r.applylink, r.notes].filter(Boolean).join(" ")).some((u) => normUrl(u) === k)) {
+        return st;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 const isObjectBody = (b) => b !== null && typeof b === "object" && !Array.isArray(b);
 
 const server = http.createServer(async (req, res) => {
@@ -2791,6 +2886,24 @@ const server = http.createServer(async (req, res) => {
         external: procs,
       });
     }
+    if (req.method === "GET" && url.pathname === "/api/pipeline") {
+      const whereRaw = (url.searchParams.get("where") || "all").trim().toLowerCase();
+      const where = ["india", "remote", "abroad"].includes(whereRaw) ? whereRaw : "all";
+      const freshRaw = (url.searchParams.get("fresh") || "all").trim().toLowerCase();
+      const days = { week: 7, month: 28 }[freshRaw] ?? Infinity;
+      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+      const rawLimit = Number(url.searchParams.get("limit"));
+      const limit = url.searchParams.has("limit") && Number.isFinite(rawLimit) && rawLimit >= 0
+        ? Math.min(Math.floor(rawLimit), 5000)
+        : 500;
+      const now = Date.now();
+      const filtered = getAllOpenPipelineRows().filter((i) =>
+        (where === "all" || i.region === where) &&
+        (days === Infinity || (i.posted && Number.isFinite(Date.parse(i.posted)) && (now - Date.parse(i.posted)) / 864e5 <= days)) &&
+        (!q || `${i.company} ${i.role} ${i.location}`.toLowerCase().includes(q))
+      );
+      return json(res, 200, { total: filtered.length, items: filtered.slice(0, limit) });
+    }
     if (req.method === "POST" && url.pathname === "/api/ops-shortlist/clear") {
       setSetting("ops_ai_shortlist", null);
       return json(res, 200, { ok: true });
@@ -2811,7 +2924,7 @@ const server = http.createServer(async (req, res) => {
       if (!job) return json(res, 404, { error: "no such job" });
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
       for (const ev of job.tail) res.write(`data: ${JSON.stringify(ev)}\n\n`);
-      if (!job.proc) { res.write(`event: end\ndata: {}\n\n`); listeners.delete(job.id); return res.end(); }
+      if (!ACTIVE_JOB_STATUSES.has(job.status)) { res.write(`event: end\ndata: {}\n\n`); listeners.delete(job.id); return res.end(); }
       if (!listeners.has(job.id)) listeners.set(job.id, new Set());
       listeners.get(job.id).add(res);
       req.on("close", () => {
@@ -3080,8 +3193,8 @@ const server = http.createServer(async (req, res) => {
       try {
         const patch = {};
         if (b.sheetUrl !== undefined) {
-          const rawUrl = String(b.sheetUrl || "").trim() || DEFAULT_GOOGLE_SHEET_URL;
-          if (!extractGoogleSheetInfo(rawUrl)) return json(res, 400, { error: "Valid Google Sheets URL required" });
+          const rawUrl = String(b.sheetUrl || "").trim();
+          if (rawUrl && !extractGoogleSheetInfo(rawUrl)) return json(res, 400, { error: "Valid Google Sheets URL required" });
           patch.sheetUrl = rawUrl;
         }
         if (b.webhookUrl !== undefined) {
@@ -3731,6 +3844,9 @@ const server = http.createServer(async (req, res) => {
       if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const action = ACTIONS.find((a) => a.id === b?.id);
       if (!action) return json(res, 400, { error: "unknown action" });
+      if (action.id === "ops-auto-apply" && b.confirmed !== true) {
+        return json(res, 400, { error: "Confirm this job before starting auto-apply." });
+      }
       let input = null;
       if (action.input === "url") {
         try {
@@ -3740,6 +3856,10 @@ const server = http.createServer(async (req, res) => {
         } catch { return json(res, 400, { error: "a valid http(s) URL is required" }); }
       } else if (action.input === "text" && b?.input) {
         input = String(b.input).trim().slice(0, 6000) || null;
+      }
+      if (action.id === "ops-auto-apply") {
+        const blockedStatus = findAutoApplyBlockStatus(input);
+        if (blockedStatus) return json(res, 409, { error: `Auto-apply blocked: this job is already marked ${blockedStatus}.` });
       }
       const clash = [...jobs.values()].find((j) => ["running", "waiting"].includes(j.status) && j.actionId === action.id && (!input || j.input === input));
       if (clash && !b.force) return json(res, 409, { error: `"${action.label}" is already running`, jobId: clash.id });
@@ -3773,12 +3893,81 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/manual-apply") {
       const parsed = await readBody(req, res);
       if (!parsed.ok) return;
-      const b = parsed.body || {};
+      const b = parsed.body;
+      if (!isObjectBody(b)) return json(res, 400, { error: "Invalid JSON body" });
       const rawUrl = String(b.url || "").trim();
       const company = String(b.company || "").trim() || (rawUrl ? (() => { try { return new URL(rawUrl).hostname.replace(/^www\./, ""); } catch { return "Manual"; } })() : "Manual");
       const role = String(b.role || "").trim() || "Applied Role";
       try {
         const k = rawUrl ? normUrl(rawUrl) : "";
+        const loadUndoMap = () => {
+          const cur = getSetting("manual_apply_undo", null);
+          return cur && typeof cur === "object" && !Array.isArray(cur) ? { ...cur } : {};
+        };
+        const saveUndoMap = (map) => {
+          const entries = Object.entries(map).sort((a, c) => (Number(a[1]?.at) || 0) - (Number(c[1]?.at) || 0));
+          const pruned = entries.length > 500 ? Object.fromEntries(entries.slice(-500)) : map;
+          setSetting("manual_apply_undo", pruned);
+        };
+        if (b.undo === true) {
+          if (!k) return json(res, 400, { error: "A valid job URL is required to undo" });
+          const undoMap = loadUndoMap();
+          const snap = undoMap[k];
+          if (!snap || typeof snap !== "object") {
+            return json(res, 409, { error: "Nothing to undo for this job." });
+          }
+          const restoreStatus = snap.created ? "pending" : (typeof snap.status === "string" && snap.status.trim() ? snap.status.trim() : "pending");
+          const restoreAppliedAt = snap.created ? null : (snap.appliedAt ?? null);
+          const restoreStatusManual = snap.created ? 0 : (snap.statusManual ? 1 : 0);
+          const existing = Number.isInteger(Number(snap.appId)) ? getApplication(snap.appId) : null;
+          const application = existing
+            ? restoreApplicationState(existing.id, {
+              status: restoreStatus,
+              appliedAt: restoreAppliedAt,
+              statusManual: restoreStatusManual,
+            })
+            : null;
+          let restoredPipeline = false;
+          if (snap.pipelineMoved) {
+            const pipeFile = path.join(REPOS.ops.dir, "data/pipeline.md");
+            for (let attempt = 0; attempt < 2 && !restoredPipeline; attempt++) {
+              try {
+                const txt = fs.readFileSync(pipeFile, "utf8");
+                const eol = txt.includes("\r\n") ? "\r\n" : "\n";
+                const lines = txt.replace(/\r\n/g, "\n").split("\n");
+                const urlOf = (l) => normUrl((l.slice(6).split(" | ")[0] || "").trim());
+                const idx = lines.findIndex((l) => l.startsWith("- [x] ") && l.includes(OPS_APPLIED_MARK) && urlOf(l) === k);
+                if (idx < 0) break;
+                const bodyPart = lines[idx].slice(6);
+                const markAt = bodyPart.indexOf(OPS_APPLIED_MARK);
+                const restoredLine = `- [ ] ${(markAt >= 0 ? bodyPart.slice(0, markAt) : bodyPart).trimEnd()}`;
+                lines.splice(idx, 1);
+                const p = lines.findIndex((l) => opsSections.sectionKind(l) === "pending");
+                let at = p < 0 ? lines.length : lines.findIndex((l, j) => j > p && /^#{1,2}[ \t]/.test(l));
+                if (at < 0) at = lines.length;
+                while (at > p + 1 && lines[at - 1].trim() === "") at--;
+                lines.splice(at, 0, restoredLine);
+                restoredPipeline = replaceIfUnchanged(pipeFile, txt, lines.join(eol), "pipeline");
+              } catch { break; }
+            }
+          }
+          delete undoMap[k];
+          saveUndoMap(undoMap);
+          if (application) pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row: sheetRowFromApp(application) }).catch(() => {});
+          return json(res, 200, { ok: true, application, restoredPipeline });
+        }
+        const findExisting = () => {
+          const apps = listApplications().applications;
+          if (k) {
+            const byUrl = apps.find((a) => (a.norm_url || (a.url ? normUrl(a.url) : "")) === k);
+            if (byUrl) return byUrl;
+          }
+          const cSlug = slugify(company);
+          const jSlug = slugify(role);
+          return apps.find((a) => a.company_slug === cSlug && a.job_slug === jSlug && (!k || !a.norm_url || a.norm_url === k)) || null;
+        };
+        const existing = findExisting();
+        const previousStatus = existing?.status ?? null;
         const application = upsertApplication({
           company,
           role,
@@ -3790,27 +3979,45 @@ const server = http.createServer(async (req, res) => {
           notes: String(b.notes || "Applied manually from dashboard"),
         });
         // If present as pending in career-ops/data/pipeline.md, mark it applied so it leaves the pending list.
+        let pipelineMoved = false;
         if (k) {
           const pipeFile = path.join(REPOS.ops.dir, "data/pipeline.md");
-          try {
-            const txt = fs.readFileSync(pipeFile, "utf8");
-            const eol = txt.includes("\r\n") ? "\r\n" : "\n";
-            const lines = txt.replace(/\r\n/g, "\n").split("\n");
-            const urlOf = (l) => normUrl((l.slice(6).split(" | ")[0] || "").trim());
-            const idx = lines.findIndex((l) => l.startsWith("- [ ] ") && urlOf(l) === k);
-            if (idx >= 0) {
+          for (let attempt = 0; attempt < 2 && !pipelineMoved; attempt++) {
+            try {
+              const txt = fs.readFileSync(pipeFile, "utf8");
+              const eol = txt.includes("\r\n") ? "\r\n" : "\n";
+              const lines = txt.replace(/\r\n/g, "\n").split("\n");
+              const urlOf = (l) => normUrl((l.slice(6).split(" | ")[0] || "").trim());
+              const idx = lines.findIndex((l) => l.startsWith("- [ ] ") && urlOf(l) === k);
+              if (idx < 0) break;
               const today = new Date().toISOString().slice(0, 10);
-              const doneLine = `- [x] ${lines[idx].slice(6)} | APPLIED (marked applied in dashboard, ${today})`;
+              const doneLine = `- [x] ${lines[idx].slice(6)}${OPS_APPLIED_MARK}${today})`;
               lines.splice(idx, 1);
               const procIdx = lines.findIndex((l) => opsSections.sectionKind(l) === "processed");
               if (procIdx >= 0) lines.splice(procIdx + 1, 0, doneLine);
               else lines.push(doneLine);
-              replaceIfUnchanged(pipeFile, txt, lines.join(eol), "pipeline");
-            }
-          } catch {}
+              pipelineMoved = replaceIfUnchanged(pipeFile, txt, lines.join(eol), "pipeline");
+            } catch { break; }
+          }
+          const undoMap = loadUndoMap();
+          const prevSnap = undoMap[k];
+          const unchangedRepeat = prevSnap && existing && prevSnap.appId === existing.id && existing.status === "applied" && existing.updated_at === prevSnap.appliedUpdatedAt;
+          if (!unchangedRepeat) {
+            undoMap[k] = {
+              appId: application.id,
+              created: !existing,
+              status: existing ? existing.status : "pending",
+              appliedAt: existing ? (existing.applied_at ?? null) : null,
+              statusManual: existing ? (existing.status_manual ? 1 : 0) : 0,
+              appliedUpdatedAt: application.updated_at,
+              pipelineMoved,
+              at: Date.now(),
+            };
+            saveUndoMap(undoMap);
+          }
         }
         pushSheetWebhook({ action: "upsert", columns: SHEET_COLUMNS, row: sheetRowFromApp(application) }).catch(() => {});
-        return json(res, 200, { ok: true, application });
+        return json(res, 200, { ok: true, application, previousStatus });
       } catch (e) {
         return json(res, e?.statusCode || 400, { error: e.message });
       }
@@ -3895,56 +4102,97 @@ async function shutdown() {
     }
   }
   for (const j of jobs.values()) {
-    if (active.includes(j)) saveHistory(j);
+    if (active.includes(j)) {
+      if (j.status === "stopping") j.status = "stopped";
+      if (!j.endedAt) j.endedAt = Date.now();
+      saveHistory(j);
+    }
     closeJobLog(j);
   }
   process.exit(0);
 }
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
-
-try {
-  loadEnvFile();
-  initDb();
-  const savedTools = getSetting("tools_config", null);
-  if (savedTools && typeof savedTools === "object") {
-    if ((savedTools.agentProvider === "agy" || savedTools.agentProvider === "claude") && !process.env.AGENT_PROVIDER) process.env.AGENT_PROVIDER = String(savedTools.agentProvider);
-    if (savedTools.browserEngine && !process.env.AGENT_BROWSER_ENGINE) process.env.AGENT_BROWSER_ENGINE = String(savedTools.browserEngine);
-    if (typeof savedTools.lightpandaTelemetry === "boolean" && process.env.LIGHTPANDA_DISABLE_TELEMETRY === undefined) {
-      process.env.LIGHTPANDA_DISABLE_TELEMETRY = savedTools.lightpandaTelemetry ? "true" : "false";
-    }
-    if (savedTools.usajobsApiKey && !process.env.USAJOBS_API_KEY) process.env.USAJOBS_API_KEY = String(savedTools.usajobsApiKey);
-    if (savedTools.usajobsEmail && !process.env.USAJOBS_EMAIL) process.env.USAJOBS_EMAIL = String(savedTools.usajobsEmail);
-    if (savedTools.freehireUrl && !process.env.FREEHIRE_URL) process.env.FREEHIRE_URL = String(savedTools.freehireUrl);
-    if (savedTools.freehireToken && !process.env.FREEHIRE_TOKEN) process.env.FREEHIRE_TOKEN = String(savedTools.freehireToken);
-  }
-  const savedFirecrawl = getSetting("firecrawl_config", null);
-  if (savedFirecrawl && typeof savedFirecrawl === "object") {
-    if (savedFirecrawl.mode && !process.env.FIRECRAWL_MODE) process.env.FIRECRAWL_MODE = String(savedFirecrawl.mode);
-    if (savedFirecrawl.localUrl && !process.env.FIRECRAWL_LOCAL_URL) process.env.FIRECRAWL_LOCAL_URL = String(savedFirecrawl.localUrl);
-    if (savedFirecrawl.url && !process.env.FIRECRAWL_URL) process.env.FIRECRAWL_URL = String(savedFirecrawl.url);
-    if (savedFirecrawl.firecrawlCloud && !process.env.FIRECRAWL_CLOUD) process.env.FIRECRAWL_CLOUD = String(savedFirecrawl.firecrawlCloud);
-    if (savedFirecrawl.firecrawlApiKey && !process.env.FIRECRAWL_API_KEY) process.env.FIRECRAWL_API_KEY = String(savedFirecrawl.firecrawlApiKey);
-  }
-  syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
-} catch (err) {
-  console.error("tracking-db startup sync warning:", err?.message || err);
+function _setConnectedModelsCacheForTest(models) {
+  connectedModelsCache = models;
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`Job Search Control Center → http://localhost:${PORT}`);
-  console.log(`  watching ${REPOS.aio.dir}`);
-  console.log(`  watching ${REPOS.ops.dir}`);
-  console.log(`  local-data ${path.relative(ROOT, BASE_RESUME_DIR)} & ${path.relative(ROOT, APPS_DIR)}`);
-  discoverConnectedModels().catch(() => {});
+export {
+  agyModelEffortSuffix,
+  resolveAgyEffort,
+  pickModel,
+  agentArgv,
+  buildFilterShardArgv,
+  _setConnectedModelsCacheForTest,
+  AUTO_APPLY_NOTE,
+  captureFacts,
+  runFastFilter,
+  getFilteredShortlist,
+  history,
+  jobs,
+  server,
+  TOKEN,
+};
+
+const isDirectEntry = (() => {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  const argPath = path.resolve(entry);
+  if (argPath === selfPath) return true;
   try {
-    const fcfg = getFirecrawlConfig();
-    if ((fcfg.mode === "local" || fcfg.mode === "auto") && findFirecrawlLocalBin()) {
-      ensureFirecrawlLocalRunning({ localUrl: fcfg.localUrl }).catch(() => {});
+    return fs.realpathSync(argPath) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
+
+if (isDirectEntry) {
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+  process.on("SIGHUP", shutdown);
+
+  try {
+    loadEnvFile();
+    initDb();
+    const savedTools = getSetting("tools_config", null);
+    if (savedTools && typeof savedTools === "object") {
+      if ((savedTools.agentProvider === "agy" || savedTools.agentProvider === "claude") && !process.env.AGENT_PROVIDER) process.env.AGENT_PROVIDER = String(savedTools.agentProvider);
+      if (savedTools.browserEngine && !process.env.AGENT_BROWSER_ENGINE) process.env.AGENT_BROWSER_ENGINE = String(savedTools.browserEngine);
+      if (typeof savedTools.lightpandaTelemetry === "boolean" && process.env.LIGHTPANDA_DISABLE_TELEMETRY === undefined) {
+        process.env.LIGHTPANDA_DISABLE_TELEMETRY = savedTools.lightpandaTelemetry ? "true" : "false";
+      }
+      if (savedTools.usajobsApiKey && !process.env.USAJOBS_API_KEY) process.env.USAJOBS_API_KEY = String(savedTools.usajobsApiKey);
+      if (savedTools.usajobsEmail && !process.env.USAJOBS_EMAIL) process.env.USAJOBS_EMAIL = String(savedTools.usajobsEmail);
+      if (savedTools.freehireUrl && !process.env.FREEHIRE_URL) process.env.FREEHIRE_URL = String(savedTools.freehireUrl);
+      if (savedTools.freehireToken && !process.env.FREEHIRE_TOKEN) process.env.FREEHIRE_TOKEN = String(savedTools.freehireToken);
     }
-  } catch {}
-  try {
-    const scfg = getSetting("google_sheet_config", null);
-    if (!scfg?.lastSyncAt) syncGoogleSheet().catch(() => {});
-  } catch {}
-});
+    const savedFirecrawl = getSetting("firecrawl_config", null);
+    if (savedFirecrawl && typeof savedFirecrawl === "object") {
+      if (savedFirecrawl.mode && !process.env.FIRECRAWL_MODE) process.env.FIRECRAWL_MODE = String(savedFirecrawl.mode);
+      if (savedFirecrawl.localUrl && !process.env.FIRECRAWL_LOCAL_URL) process.env.FIRECRAWL_LOCAL_URL = String(savedFirecrawl.localUrl);
+      if (savedFirecrawl.url && !process.env.FIRECRAWL_URL) process.env.FIRECRAWL_URL = String(savedFirecrawl.url);
+      if (savedFirecrawl.firecrawlCloud && !process.env.FIRECRAWL_CLOUD) process.env.FIRECRAWL_CLOUD = String(savedFirecrawl.firecrawlCloud);
+      if (savedFirecrawl.firecrawlApiKey && !process.env.FIRECRAWL_API_KEY) process.env.FIRECRAWL_API_KEY = String(savedFirecrawl.firecrawlApiKey);
+    }
+    syncFromFiles({ opsDir: REPOS.ops.dir, aioDir: REPOS.aio.dir, normUrlFn: normUrl });
+  } catch (err) {
+    console.error("tracking-db startup sync warning:", err?.message || err);
+  }
+
+  server.listen(PORT, HOST, () => {
+    console.log(`Job Search Control Center → http://localhost:${PORT}`);
+    console.log(`  watching ${REPOS.aio.dir}`);
+    console.log(`  watching ${REPOS.ops.dir}`);
+    console.log(`  local-data ${path.relative(ROOT, BASE_RESUME_DIR)} & ${path.relative(ROOT, APPS_DIR)}`);
+    discoverConnectedModels().catch(() => {});
+    try {
+      const fcfg = getFirecrawlConfig();
+      if ((fcfg.mode === "local" || fcfg.mode === "auto") && findFirecrawlLocalBin()) {
+        ensureFirecrawlLocalRunning({ localUrl: fcfg.localUrl }).catch(() => {});
+      }
+    } catch {}
+    try {
+      const scfg = getSheetConfig();
+      if (scfg.sheetUrl && !scfg.lastSyncAt) syncGoogleSheet().catch(() => {});
+    } catch {}
+  });
+}

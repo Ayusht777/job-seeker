@@ -372,8 +372,8 @@ func TestBuildExcerpt(t *testing.T) {
 	if ex == "" {
 		t.Fatal("empty excerpt")
 	}
-	if n := len([]rune(ex)); n > 520 {
-		t.Fatalf("excerpt length = %d runes, want <= ~500", n)
+	if n := len([]rune(ex)); n > 920 {
+		t.Fatalf("excerpt length = %d runes, want <= ~900", n)
 	}
 	if !strings.Contains(ex, "Requirements:") || !strings.Contains(ex, "Go Python Kafka") {
 		t.Fatalf("excerpt not centered on requirements: %q", ex)
@@ -488,5 +488,90 @@ func TestFetchJobDescriptionLiveness(t *testing.T) {
 	res = fetchJobDescription(context.Background(), srvClient, newHostLimiterRegistry(), "http://127.0.0.1:8080/job")
 	if res.status != "title_only" {
 		t.Fatalf("loopback fetch = %q, want title_only", res.status)
+	}
+}
+
+func TestExtractMinYears(t *testing.T) {
+	cases := []struct {
+		name    string
+		text    string
+		want    float64
+		wantOk  bool
+	}{
+		{"range", "Requirements: 3-5 years of backend experience in Go.", 3, true},
+		{"plus", "Must have 4+ years of distributed systems experience.", 4, true},
+		{"at_least", "At least 2 years of Python/Go experience.", 2, true},
+		{"decimal", "Minimum 1.5 years of production backend experience.", 1.5, true},
+		{"company_age_ignored", "We have 10 years in business and 20+ years of history serving customers. Looking for 1+ years of Go experience.", 1, true},
+		{"only_company_age", "Founded 12 years ago, 12 years in business with 50 years of combined leadership.", 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := extractMinYears(tc.text)
+			if ok != tc.wantOk || got != tc.want {
+				t.Fatalf("extractMinYears(%q) = (%v, %v), want (%v, %v)", tc.text, got, ok, tc.want, tc.wantOk)
+			}
+		})
+	}
+}
+
+func TestScoreJDWithExperience(t *testing.T) {
+	// Candidate has 1.5 years of experience:
+	// - min 4 years (> 1.5 + 1.5 = 3.0) => exclude
+	// - min 2 years (> 1.5, <= 3.0) => penalised (-20), not excluded
+	// - min 1 year (<= 1.5) => no penalty
+	// - company age "10 years in business" => ignored
+	skills := []string{"go"}
+	_, _, min4, ok4, excl4 := scoreJDWithExperience("Requirements: 4+ years of Go experience.", skills, true, true, 1.5)
+	if !ok4 || min4 != 4 || !excl4 {
+		t.Fatalf("4+ years: got (min=%v, ok=%v, excl=%v), want (4, true, true)", min4, ok4, excl4)
+	}
+
+	delta2, _, min2, ok2, excl2 := scoreJDWithExperience("Requirements: 2-4 years of Go experience.", skills, true, true, 1.5)
+	if !ok2 || min2 != 2 || excl2 {
+		t.Fatalf("2-4 years: got (min=%v, ok=%v, excl=%v), want (2, true, false)", min2, ok2, excl2)
+	}
+	if delta2 != 6-20 {
+		t.Fatalf("2-4 years delta = %d, want -14 (+6 Go, -20 experience penalty)", delta2)
+	}
+
+	delta1, _, min1, ok1, excl1 := scoreJDWithExperience("We have 10 years in business. Requirements: 1+ years of Go experience.", skills, true, true, 1.5)
+	if !ok1 || min1 != 1 || excl1 || delta1 != 6 {
+		t.Fatalf("1+ years with company age: got (delta=%d, min=%v, ok=%v, excl=%v), want (6, 1, true, false)", delta1, min1, ok1, excl1)
+	}
+}
+
+func TestSieveGeoLockedRemoteAndWordBoundaryAndSeniorPenalty(t *testing.T) {
+	today := time.Now().Format("2006-01-02")
+	items := []Item{
+		{URL: "https://example.com/1", Company: "GlobalCo", Role: "Backend Engineer", Location: "Remote", Posted: today, Region: "remote"},
+		{URL: "https://example.com/2", Company: "USCo", Role: "Backend Engineer", Location: "Remote - US", Posted: today, Region: "remote"},
+		{URL: "https://example.com/3", Company: "EUCo", Role: "Backend Engineer", Location: "Remote (EU)", Posted: today, Region: "abroad"},
+		{URL: "https://example.com/4", Company: "GooCo", Role: "Google Workspace Engineer", Location: "Bengaluru, India", Posted: today, Region: "india"},
+		{URL: "https://example.com/5", Company: "SrCo", Role: "Senior Backend Engineer", Location: "Bengaluru, India", Posted: today, Region: "india"},
+	}
+
+	cands, _ := sieveItems(items, true, true, []string{"go"}, 10)
+	byComp := map[string]Candidate{}
+	for _, c := range cands {
+		byComp[c.Company] = c
+	}
+
+	if byComp["GlobalCo"].PreScore != 28+18+12 {
+		t.Fatalf("GlobalCo preScore = %d, want 58", byComp["GlobalCo"].PreScore)
+	}
+	if byComp["USCo"].PreScore != 28-6+12 || byComp["USCo"].Region != "abroad" {
+		t.Fatalf("USCo = %+v, want preScore=34 and region=abroad", byComp["USCo"])
+	}
+	if byComp["EUCo"].PreScore != 28-6+12 || byComp["EUCo"].Region != "abroad" {
+		t.Fatalf("EUCo = %+v, want preScore=34 and region=abroad", byComp["EUCo"])
+	}
+	// "go" must NOT match "Google" in "Google Workspace Engineer" (26 India + 12 fresh = 38, no +10 skill bonus)
+	if byComp["GooCo"].PreScore != 26+12 {
+		t.Fatalf("GooCo preScore = %d, want 38 (no 'go' match on 'Google')", byComp["GooCo"].PreScore)
+	}
+	// Senior Backend Engineer in India: 28 backend + 26 India + 12 fresh - 30 senior = 36
+	if byComp["SrCo"].PreScore != 28+26+12-30 {
+		t.Fatalf("SrCo preScore = %d, want 36 (-30 senior penalty)", byComp["SrCo"].PreScore)
 	}
 }
