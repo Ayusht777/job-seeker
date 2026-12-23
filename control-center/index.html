@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#111111" media="(prefers-color-scheme: dark)">
 <title>Job Search Control</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23171717'/><path d='M9 12.5h14V23H9z' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linejoin='round'/><path d='M13 12.5V10h6v2.5' fill='none' stroke='%23fafafa' stroke-width='2' stroke-linejoin='round'/></svg>">
 <link rel="stylesheet" href="/geist.css">
@@ -32,7 +34,8 @@
     <button type="button" class="btn sm ghost icon-btn" id="dClose" title="Close (Esc)" aria-label="Close drawer"><svg class="i" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
   <div class="progress" id="dProg"><i></i></div>
-  <div class="feed" id="feed"></div>
+  <div class="sr-only" id="dSay" role="status"></div>
+  <div class="feed" id="feed" tabindex="0" role="region" aria-label="Run log"></div>
   <div class="waiting-banner" id="dWait"><b>Your turn.</b> Waiting for your answer — type it below.</div>
   <div class="composer" id="composer">
     <div class="chips" id="chips"></div>
@@ -52,6 +55,7 @@
 <dialog id="dlg" aria-labelledby="dlgTitle"><form method="dialog" class="dlg" id="dlgForm"></form></dialog>
 <dialog id="clDlg" aria-labelledby="clDlgTitle" style="width:min(760px,calc(100vw - 32px))"><div class="dlg" id="clDlgBody"></div></dialog>
 <div id="tip"></div>
+<div class="sr-only" id="resultStatus" role="status"></div>
 <div id="toast" role="status" aria-live="polite" aria-atomic="true" inert></div>
 
 <script>
@@ -270,7 +274,8 @@ let ACTIONS = [], PERMS = [], STATE = null, lastSig = "", renderedPage = null;
 let serverOnline = false, wasOffline = false, drawerReturnFocus = null, lastNavPage = null;
 let page = (location.hash || "#overview").slice(1);
 let drawerJob = null, es = null;
-const ui = { opsFilter: "", opsFresh: "all", opsWhere: "all", opsLimit: 60, opsAddUrl: "", opsAdding: false, opsLastAdded: null, aioShow: "open", appsShow: "applied", actStatus: "all", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: false, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, addError: "", sheetUrl: null, webhookUrl: null, editId: null, draft: {}, dirty: {}, form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
+const stored = (k, ok) => { try { const v = localStorage.getItem(k); return ok.includes(v) ? v : ok[0]; } catch { return ok[0]; } };
+const ui = { opsFilter: "", opsFresh: stored("cc-opsFresh", ["all", "week", "month"]), opsWhere: stored("cc-opsWhere", ["all", "india", "remote", "abroad"]), opsLimit: 60, opsAddUrl: "", opsAdding: false, opsLastAdded: null, aioShow: "open", appsShow: "applied", actStatus: "all", settingsTab: "all", scrapeUrl: "", scrapeBrowser: true, scrapeFirecrawl: true, scrapeAll: false, pvName: "", pvUrl: "", pvCat: "Job Board", fcGuideOpen: false, fcMode: "auto", fcLocalUrl: "", fcUrl: "", fcCloud: "auto", fcApiKey: "", toolsProvider: "", toolsEngine: "", toolsTelemetry: false, toolsUsajobsKey: "", toolsUsajobsEmail: "", toolsFreehireUrl: "", toolsFreehireToken: "", sheet: { status: "all", q: "", includePending: false, showConfig: false, showAdd: false, addError: "", sheetUrl: null, webhookUrl: null, editId: null, draft: {}, dirty: {}, limit: 20, open: [], form: { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" } } };
 const APPLY_ACTION_IDS = new Set(["ops-fill-form", "ops-auto-apply", "aio-fill-form"]);
 const drawerMarkedAppliedUrls = new Set();
 const SH_ADD_MAP = {
@@ -287,6 +292,7 @@ const SH_ADD_MAP = {
   shAddUrl: "url",
   shAddNotes: "notes",
 };
+let rendering = false;
 let PIPE = null, pipeLoading = false, pipeError = null, pipeTimer = null, pipeReqSeq = 0;
 let pipePendingKey = null, pipePendingSig = null, pipeErrorKey = null, pipeErrorSig = null;
 let sheetCfgSynced = null;
@@ -295,18 +301,33 @@ const STATUS_AIO = { new: "New", ranked: "Ranked", scored: "Scored", expired: "C
 const FIT_TXT = { high: "Strong fit", medium: "Possible fit", low: "Weak fit" };
 
 // ---------- Theme ----------
-(() => { try { const t = localStorage.getItem("cc-theme"); if (t) document.documentElement.dataset.theme = t; } catch {} })();
+// A chosen theme overrides the OS one, so the browser chrome colour has to follow it too.
+const paintThemeColor = (t) => document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = t === "dark" ? "#111111" : "#ffffff"; });
+(() => { try { const t = localStorage.getItem("cc-theme"); if (t) { document.documentElement.dataset.theme = t; paintThemeColor(t); } } catch {} })();
 function toggleTheme() {
   const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   const next = cur === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
+  paintThemeColor(next);
   try { localStorage.setItem("cc-theme", next); } catch {}
 }
 const perm = () => { try { return localStorage.getItem("cc-perm") || "auto"; } catch { return "auto"; } };
 let toastHideAt = 0, toastRemaining = 0, toastPersist = false, toastPaused = false;
+// A modal dialog makes everything outside it inert and paints above it, so the toast moves in with it.
+function placeToast() {
+  const t = $("#toast");
+  const home = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
+  if (t && t.parentElement !== home) home.appendChild(t);
+}
+let toastReturn = null;
 function hideToast() {
   const t = $("#toast");
   if (!t) return;
+  if (t.contains(document.activeElement)) {
+    const back = toastReturn?.isConnected ? toastReturn : $("#main");
+    back?.focus({ preventScroll: true });
+  }
+  toastReturn = null;
   clearTimeout(t._h);
   t._h = null;
   toastRemaining = 0;
@@ -346,6 +367,7 @@ function toast(msg, act, opts = {}) {
   t._h = null;
   t.setAttribute("role", persist ? "alert" : "status");
   t.setAttribute("aria-live", persist ? "assertive" : "polite");
+  placeToast();
   t.textContent = msg;
   const hasBtns = Boolean(act || persist);
   t.classList.toggle("act", hasBtns);
@@ -357,12 +379,26 @@ function toast(msg, act, opts = {}) {
     b.onclick = () => { hideToast(); act.run(); };
     t.append(" ", b);
   }
+  if (opts.extra) {
+    const x = document.createElement("button");
+    x.type = "button";
+    x.textContent = opts.extra.label;
+    x.onclick = () => { hideToast(); opts.extra.run(); };
+    t.append(" ", x);
+  }
   if (persist) {
     const d = document.createElement("button");
     d.type = "button";
     d.textContent = "Dismiss";
     d.onclick = hideToast;
     t.append(" ", d);
+  }
+  if (hasBtns) {
+    // Toasts are last in the DOM, so name the shortcut that reaches their buttons.
+    const k = document.createElement("span");
+    k.className = "toast-key";
+    k.textContent = "Alt+T to reach";
+    t.append(" ", k);
   }
   t.removeAttribute("inert");
   t.classList.add("show");
@@ -406,9 +442,12 @@ function resolveJobLabel(rawUrl) {
 }
 // Skip a job: it leaves the shortlist, the found/waiting lists and the job picker. Undo from the toast or the Skipped list.
 const skipAttrs = (url, company, role, from) => `data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-from="${from}"`;
-const skipBtn = (url, company, role, from, compact) => `<button type="button" class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip this job" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}<span class="bl">Skip</span></button>`;
-const manualApplyBtn = (url, company, role, source, loc, compact) => `<button type="button" class="btn sm" data-markapplied="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-source="${esc(source)}" data-loc="${esc(loc || "")}" aria-label="Mark as applied" data-tip="Mark as already applied — adds to Applications tracking list">${ic("send")}<span class="bl">Applied</span></button>`;
-const askJobBtn = (url, company, role, loc, compact) => `<button type="button" class="btn sm ai" data-askjob="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-loc="${esc(loc || "")}" aria-label="Ask AI about this job" data-tip="Ask AI to answer application questions for this job">${ic("spark")}${compact ? `<span class="bl">Ask AI</span>` : "Ask AI"}</button>`;
+// Row buttons repeat down a list, so their names carry the job (visible text first).
+const jobName = (company, role) => esc([company, role].filter(Boolean).join(" — ") || "this job");
+const skipBtn = (url, company, role, from, compact) => `<button type="button" class="btn sm ghost" data-skip="1" ${skipAttrs(url, company, role, from)} aria-label="Skip ${jobName(company, role)}" data-tip="Skip: not interested. Hides it here, and neither tool will review it">${ic("x")}<span class="bl">Skip</span></button>`;
+const manualApplyBtn = (url, company, role, source, loc, compact) => `<button type="button" class="btn sm" data-markapplied="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-source="${esc(source)}" data-loc="${esc(loc || "")}" aria-label="Applied: mark ${jobName(company, role)} as applied" data-tip="Mark as already applied — adds to Applications tracking list">${ic("send")}<span class="bl">Applied</span></button>`;
+const quietSkipBtn = (url, company, role, from) => skipBtn(url, company, role, from, true).replace("btn sm ghost", "btn sm");
+const askJobBtn = (url, company, role, loc, compact) => `<button type="button" class="btn sm ai" data-askjob="1" data-url="${esc(url)}" data-company="${esc(company)}" data-role="${esc(role)}" data-loc="${esc(loc || "")}" aria-label="Ask AI about ${jobName(company, role)}" data-tip="Ask AI to answer application questions for this job">${ic("spark")}${compact ? `<span class="bl">Ask AI</span>` : "Ask AI"}</button>`;
 function rowMenu(label, topItems, autoItem = "") {
   const body = [...topItems.filter(Boolean), ...(autoItem ? [`<div class="menu-sep" role="separator"></div><div class="menu-note">Automated submit</div>`, autoItem] : [])].join("");
   return `<details class="row-more"><summary class="btn sm ghost" aria-label="More actions for ${esc(label || "job")}" title="More actions">More ${ic("more")}</summary><div class="row-more-menu">${body}</div></details>`;
@@ -471,12 +510,39 @@ async function markApplied(d, btn) {
       "Marked applied — added to Applications & Sheet Tracker",
       d.url
         ? { label: "Undo", run: () => undoMarkApplied({ url: d.url, company: d.company, role: d.role, previousStatus }, btn) }
-        : { label: "View Sheet", run: () => go("sheet") }
+        : { label: "View Sheet", run: () => go("sheet") },
+      d.url ? { extra: { label: "Set follow-up date", run: () => setFollowUp(d.url) } } : {}
     );
     await Promise.all([refresh(true), loadTracking(), loadSheet(), ...(page === "ops" ? [loadPipeline(true)] : [])]);
     if (drawerJob) updateDrawerHead();
   } catch (err) { if (btn) btn.disabled = false; toastError(friendlyError(err, `marking ${d.company || "this job"} as applied`)); }
 }
+// Opens the job's Sheet row with a follow-up date a week out, for the person to adjust and save.
+async function setFollowUp(url) {
+  if ($("#drawer").classList.contains("open")) closeDrawer();
+  const k = normUrl(url);
+  const find = () => (SHEET?.rows || []).find((r) => normUrl(r.url) === k);
+  // The toast shows while the Sheet is still reloading, so a newly applied job may not be in it yet.
+  while (!find() && sheetLoading) await new Promise((done) => setTimeout(done, 100));
+  if (!find()) await loadSheet();
+  const row = find();
+  if (!row) return toast("That job is not on the Sheet yet");
+  if (ui.sheet.editId && ui.sheet.editId !== row.id && Object.keys(ui.sheet.dirty).length) {
+    go("sheet");
+    return toast("Save or cancel the row you are editing first");
+  }
+  const d = new Date();
+  d.setDate(d.getDate() + 7);
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  Object.assign(ui.sheet, { q: "", status: "all", editId: row.id, draft: { ...row }, dirty: {} });
+  // A free-text reminder someone typed is left for them to replace.
+  if (!row.nextStepDate || isIsoDate(row.nextStepDate)) { ui.sheet.draft.nextStepDate = iso; ui.sheet.dirty.nextStepDate = iso; }
+  go("sheet");
+  const field = $('#main [data-shd="nextStepDate"]');
+  field?.scrollIntoView({ block: "center" });
+  field?.focus({ preventScroll: true });
+}
+const isIsoDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ""));
 async function undoMarkApplied(d, btn) {
   try {
     const r = await fetch("/api/manual-apply", {
@@ -508,6 +574,7 @@ async function skipJob(d, undo, btn) {
     await Promise.all([refresh(true), ...(page === "ops" ? [loadPipeline(true)] : [])]);
     if (undo) toast(`${d.company || "Job"} is back on your list`);
     else toast(`Skipped ${d.company || "job"}`, { label: "Undo", run: () => skipJob(d, true) });
+    return true;
   } catch (err) {
     if (btn) btn.disabled = false;
     toastError(friendlyError(err, `${undo ? "restoring" : "skipping"} ${d.company || "this job"}`));
@@ -573,6 +640,8 @@ function ensureOfflineBanner() {
   main.prepend(b);
 }
 const mobileMedia = matchMedia("(max-width: 860px)");
+const phoneMedia = matchMedia("(max-width: 640px)");
+phoneMedia.addEventListener?.("change", () => { if (page === "sheet") render(true); });
 function syncRuntimePlacement() {
   const rt = $("#sideRuntime");
   const home = $("#sideRuntimeHome");
@@ -733,17 +802,24 @@ function renderNav() {
 function hbars(items, { color = "var(--s1)" } = {}) {
   if (!items.length) return "";
   const m = Math.max(...items.map((i) => i.value), 1);
-  return `<div class="hbars">${items.map((i) => `<div class="hbar" tabindex="0" data-tip="${esc(i.tip || `${i.label}: ${fmt(i.value)}`)}"><span class="lbl">${esc(i.label)}</span><span class="track"><span class="bar" style="width:${Math.max(0.6, (i.value / m) * 86)}%;background:${i.color || color}"></span><span class="val">${i.display ?? fmt(i.value)}</span></span></div>`).join("")}</div>`;
+  return `<div class="hbars">${items.map((i) => {
+    const tip = i.tip || `${i.label}: ${fmt(i.value)}`;
+    const open = i.where ? `data-barwhere="${esc(i.where)}"` : i.q ? `data-barq="${esc(i.q)}"` : "";
+    // A button is named by its text; a plain bar needs a role and a name to be read at all.
+    const tag = open ? "button" : "div";
+    const attrs = open ? `type="button" ${open}` : `tabindex="0" role="img" aria-label="${esc(`${i.label}: ${i.display ?? fmt(i.value)}`)}"`;
+    return `<${tag} class="hbar" ${attrs} data-tip="${esc(tip)}"><span class="lbl">${esc(i.label)}</span><span class="track"><span class="bar" style="width:${Math.max(0.6, (i.value / m) * 86)}%;background:${i.color || color}"></span><span class="val">${i.display ?? fmt(i.value)}</span></span></${tag}>`;
+  }).join("")}</div>`;
 }
 function columns(items, { color = "var(--s1)", unit = "jobs" } = {}) {
   const m = Math.max(...items.map((i) => i.value), 1);
   const grid = [0.4, 0.8].map((f) => `<div class="gridline" style="bottom:${f * 100}%"></div>`).join("");
-  return `<div class="cols">${grid}${items.map((i) => `<div class="col" tabindex="0" data-tip="${esc(`${i.tip || i.label}: ${fmt(i.value)} ${unit}`)}"><span class="v">${fmt(i.value)}</span><div class="bar" style="height:${(i.value / m) * 80}%;background:${i.color || color}"></div></div>`).join("")}</div>
+  return `<div class="cols">${grid}${items.map((i) => `<div class="col" tabindex="0" role="img" aria-label="${esc(`${i.tip || i.label}: ${fmt(i.value)} ${unit}`)}" data-tip="${esc(`${i.tip || i.label}: ${fmt(i.value)} ${unit}`)}"><span class="v">${fmt(i.value)}</span><div class="bar" style="height:${(i.value / m) * 80}%;background:${i.color || color}"></div></div>`).join("")}</div>
     <div class="col-labels">${items.map((i) => `<span>${esc(i.label)}</span>`).join("")}</div>`;
 }
 function meter(parts) {
   const total = parts.reduce((a, p) => a + p.value, 0) || 1;
-  return `<div class="meter">${parts.filter((p) => p.value).map((p) => `<div tabindex="0" style="width:${(p.value / total) * 100}%;background:${p.color}" data-tip="${esc(`${p.label}: ${p.value} (${pct(p.value, total)}%)`)}"></div>`).join("")}</div>
+  return `<div class="meter">${parts.filter((p) => p.value).map((p) => `<div tabindex="0" role="img" aria-label="${esc(`${p.label}: ${p.value} (${pct(p.value, total)}%)`)}" style="width:${(p.value / total) * 100}%;background:${p.color}" data-tip="${esc(`${p.label}: ${p.value} (${pct(p.value, total)}%)`)}"></div>`).join("")}</div>
     <div class="legend">${parts.map((p) => `<span><i style="background:${p.color}"></i>${p.icon || ""}${esc(p.label)} · <b>${p.value}</b></span>`).join("")}</div>`;
 }
 const insight = (html) => `<div class="insight">${ic("info")}<span>${html}</span></div>`;
@@ -786,6 +862,8 @@ const trackingSummary = () => {
     rejected: Number(t?.rejected) || 0,
   };
 };
+// Stored source slugs, in words.
+const sourceLabel = (s) => (/^career-ops/.test(s) ? "career-ops" : /^ai-job-search/.test(s) ? "ai-job-search" : /^(manual|sheet|dashboard)/.test(s) ? "Added by you" : s);
 const appliedTotal = () => {
   const s = trackingSummary();
   return s.applied + s.interview + s.offer + s.rejected;
@@ -796,16 +874,20 @@ const interviewOfferTotal = () => {
 };
 
 // ---------- Overview ----------
+const dueCount = () => (SHEET?.rows || []).filter((r) => r.followUpDue).length;
 function nextStep() {
   const o = STATE.repos.ops, a = STATE.repos.aio;
   if (!o.setup.cv || !o.setup.profile) return { t: "Finish setting up career-ops", d: "Add your CV (cv.md) and profile so jobs can be matched to you. Run Check my setup or let AI auto-fix missing files from your saved profile.", acts: ["ops-doctor", "ops-fix-setup-ai"] };
   if (running().some((j) => j.actionId === "ops-filter-ai" || j.actionId === "ops-pipeline-ai")) return { t: "AI is filtering your jobs", d: "Sit tight — your best matching jobs will appear right here and under career-ops so you can choose which ones to apply to.", acts: [] };
-  if (STATE.opsShortlist?.items?.length) return { t: `${fmt(STATE.opsShortlist.items.length)} suitable jobs shortlisted for you`, d: `AI filtered ${fmt(STATE.opsShortlist.totalScanned || o.pipeline.pending)} pending roles down to the best matches for your profile. Pick the ones you like and apply yourself.`, acts: [], also: "ops" };
+  const due = dueCount();
+  if (due) return { t: `${fmt(due)} follow-up${due === 1 ? "" : "s"} due`, d: "These are past their next step date, or were applied to 7 or more days ago. A short note to the recruiter keeps them moving.", acts: [], due: true, also: STATE.opsShortlist?.items?.length ? "ops" : "" };
+  const hrs = o.scan.lastAt ? (Date.now() - Date.parse(o.scan.lastAt)) / 36e5 : 999;
+  // A shortlist never goes away by itself, so offer a new search next to it once the last one is old.
+  if (STATE.opsShortlist?.items?.length) return { t: `${fmt(STATE.opsShortlist.items.length)} suitable jobs shortlisted for you`, d: `AI filtered ${fmt(STATE.opsShortlist.totalScanned || o.pipeline.pending)} pending roles down to the best matches for your profile. Pick the ones you like and apply yourself.${hrs > 24 ? ` Your last search was ${ago(o.scan.lastAt)}.` : ""}`, acts: hrs > 24 ? ["ops-scan"] : [], also: "ops" };
   if (o.pipeline.pending > 0 && o.reports.count === 0) return { t: `Filter ${fmt(o.pipeline.pending)} pending jobs for matches`, d: `Instantly pre-filter your ${fmt(o.pipeline.pending)} jobs locally, then run one fast AI pass to shortlist roles that fit you so you can apply.`, acts: ["ops-filter-ai"], also: "ops" };
   if (a.scrape.seen === 0) return { t: "Try ai-job-search's AI search too", d: `It uses ${agentName()} to search job sites that career-ops doesn't cover, then ranks them for you.`, acts: ["aio-scrape-ai"] };
   if (a.rank.top.length && !a.tracker.total) return { t: `Apply to your best match: ${a.rank.top[0].company}`, d: `${a.rank.top[0].title} scored ${a.rank.top[0].score}/100 (${a.rank.top[0].verdict || "ranked"}). Start with a tailored CV and cover letter.`, acts: [], also: "aio" };
   if (a.scrape.seen > 0 && a.rank.ranked === 0) return { t: "Rank the jobs ai-job-search found", d: `${fmt(a.scrape.seen)} jobs are waiting to be scored.`, acts: ["aio-rank-ai"] };
-  const hrs = o.scan.lastAt ? (Date.now() - Date.parse(o.scan.lastAt)) / 36e5 : 999;
   if (hrs > 24) return { t: "Search for fresh jobs", d: `Your last search was ${ago(o.scan.lastAt)}. New roles get posted every day.`, acts: ["ops-scan"] };
   return { t: "Apply to your best match", d: `Pick a job and let ${agentName()} fill in its application form. You check it and press Submit.`, acts: ["ops-fill-form"] };
 }
@@ -853,10 +935,9 @@ function funnelCard() {
     { label: "Matched your titles (history)", value: matched, color: "var(--seq-2)" },
     { label: "Added to your list (history)", value: added, color: "var(--seq-3)" },
     { label: "Reviewed (career-ops tracker)", value: o.tracker.total, color: "var(--seq-4)" },
-    { label: "Applied (SQLite total)", value: appliedTotal(), color: "var(--seq-5)" },
   ];
-  return `<div class="card"><div class="card-head"><h2>From search to application</h2></div><p class="sub">career-ops history &amp; tracker · final bar uses SQLite total</p>
-    ${scanned ? `<div style="display:flex;align-items:baseline;gap:8px;margin:-4px 0 14px"><span style="font-size:26px;font-weight:650">${fmt(scanned)}</span><span class="muted">jobs scanned in career-ops history, then…</span></div>` + hbars(items) + insight(`Only <b>${pct(matched, scanned)}%</b> of scanned jobs matched the titles you're targeting — the filter is doing its job. <b>${fmt(o.pipeline.pending)}</b> are waiting in your pending list.`) : emptyChart("No searches yet — run “Find new jobs”.")}</div>`;
+  return `<div class="card"><div class="card-head"><h2>From search to application</h2></div><p class="sub">career-ops history &amp; tracker</p>
+    ${scanned ? `<div style="display:flex;align-items:baseline;gap:8px;margin:-4px 0 14px"><span style="font-size:26px;font-weight:600">${fmt(scanned)}</span><span class="muted">jobs scanned in career-ops history, then…</span></div>` + hbars(items) + insight(`Only <b>${pct(matched, scanned)}%</b> of scanned jobs matched the titles you're targeting — the filter is doing its job. <b>${fmt(o.pipeline.pending)}</b> are waiting in your pending list.`) + `<p class="small muted funnel-applied">Applications tracked from all sources: <b>${fmt(appliedTotal())}</b> (SQLite total).</p>` : emptyChart("No searches yet — run “Find new jobs”.")}</div>`;
 }
 
 function skippedCard() {
@@ -871,14 +952,14 @@ function skippedCard() {
 function companiesCard() {
   const p = STATE.repos.ops.pipeline;
   return `<div class="card"><div class="card-head"><h2>Companies with the most open roles</h2></div><p class="sub">Among jobs waiting for your review · ${fmt(p.companies)} companies in total</p>
-    ${p.topCompanies.length ? hbars(p.topCompanies.map(([c, v]) => ({ label: c, value: v, tip: `${c}: ${v} open role${v > 1 ? "s" : ""}` }))) : emptyChart("Your review list is empty.")}</div>`;
+    ${p.topCompanies.length ? hbars(p.topCompanies.map(([c, v]) => ({ label: c, value: v, tip: `${c}: ${v} open role${v > 1 ? "s" : ""} · select to list them`, q: c }))) : emptyChart("Your review list is empty.")}</div>`;
 }
 
 function whereCard() {
   const r = STATE.repos.ops.pipeline.byRegion || {};
   const india = Number(r.india) || 0, remote = Number(r.remote) || 0, abroad = Number(r.abroad) || 0;
   const total = india + remote + abroad;
-  const items = [["india", "In India", "var(--s3)"], ["remote", "Remote", "var(--s1)"], ["abroad", "Abroad (needs visa sponsorship)", "var(--s2)"]].map(([k, label, color]) => ({ label, value: r[k] || 0, color }));
+  const items = [["india", "In India", "var(--s3)"], ["remote", "Remote", "var(--s1)"], ["abroad", "Abroad (needs visa sponsorship)", "var(--s2)"]].map(([k, label, color]) => ({ label, value: r[k] || 0, color, where: r[k] ? k : "" }));
   const sorted = [
     { label: "in India", value: india },
     { label: "remote", value: remote },
@@ -934,7 +1015,7 @@ function renderOverview() {
   <div class="topbar"><div><h1>Your job search at a glance</h1><p class="lead">Both tools in one place: what they've found, what's running, and what to do next.</p></div></div>
   <div class="hero">${statusCard()}
     <div class="card next-card"><div class="eyebrow">Suggested next step</div><div class="headline">${esc(n.t)}</div><p>${esc(n.d)}</p>
-      <div class="btns">${n.acts.map(actionBtn).join("")}${n.also ? `<button class="btn" data-nav="${n.also}">Browse the list ${ic("arrow")}</button>` : ""}</div></div>
+      <div class="btns">${n.due ? `<button type="button" class="btn primary" data-duefollow="1">Review follow-ups</button>` : ""}${n.acts.map(actionBtn).join("")}${n.also ? `<button class="btn" data-nav="${n.also}"${n.also === "ops" ? ` data-anchor="${STATE.opsShortlist?.items?.length ? "opsShortlistH" : "opsPendingH"}"` : ""}>Browse the list ${ic("arrow")}</button>` : ""}</div></div>
   </div>
   ${FIRECRAWL && !FIRECRAWL.configured ? `<div class="card fc-banner"><div><b>Firecrawl fallback is not configured</b><div class="small muted">Direct fetch and local browser handle most sites; choose Firecrawl Local v2, Cloud, or Auto for JS-heavy career pages.</div></div><button class="btn sm primary" data-nav="settings">${ic("globe")}Set up Firecrawl</button></div>` : ""}
   <section class="grid g4">
@@ -945,7 +1026,7 @@ function renderOverview() {
   </section>
   <div class="section-title"><h2>Your progress</h2><span class="small muted">Both tools combined</span></div>
   <div class="card">${journey()}</div>
-  <div class="section-title"><h2>Insights</h2><span class="small muted">Select or focus any bar for details</span></div>
+  <div class="section-title"><h2>Insights</h2><span class="small muted">Select a company or location bar to list those jobs</span></div>
   <div class="grid g2">${funnelCard()}${whereCard()}${companiesCard()}${freshnessCard()}${skippedCard()}${livenessCard()}${scanRunsCard()}</div>`;
 }
 
@@ -961,15 +1042,20 @@ function actionCards(repo) {
 }
 
 function moreTools(repo) {
-  return `<div class="card"><div class="card-head"><h2>More tools</h2></div><p class="sub">Maintenance and extras</p><div class="tool-list">${ACTIONS.filter((a) => a.repo === repo && !a.primary).map((a) => `<div class="tool"><span class="ic">${ic(a.icon)}</span><div class="txt"><b>${esc(a.label)}</b><span>${esc(a.desc)}</span></div>${a.kind !== "cmd" ? `<span class="tag ai">AI</span>` : `<span class="tag free">Free</span>`}<button class="btn sm" data-run="${a.id}">${running().some((j) => j.actionId === a.id) ? "Watch" : "Run"}</button></div>`).join("")}</div></div>`;
+  return `<div class="card"><div class="card-head"><h2>More tools</h2></div><p class="sub">Maintenance and extras</p><div class="tool-list">${ACTIONS.filter((a) => a.repo === repo && !a.primary).map((a) => `<div class="tool"><span class="ic">${ic(a.icon)}</span><div class="txt"><b>${esc(a.label)}</b><span>${esc(a.desc)}</span></div>${a.kind !== "cmd" ? `<span class="tag ai">AI</span>` : `<span class="tag free">Free</span>`}<button class="btn sm" data-run="${a.id}" aria-label="${running().some((j) => j.actionId === a.id) ? "Watch" : "Run"} ${esc(a.label)}">${running().some((j) => j.actionId === a.id) ? "Watch" : "Run"}</button></div>`).join("")}</div></div>`;
 }
 
 function applicationsCard(t, cols, sourceLabel = "tool") {
   return `<div class="card"><div class="card-head"><h2>Reviewed &amp; applied jobs</h2><span class="small muted">${fmt(appliedCount(t))} applied · ${fmt(t.total)} reviewed (${esc(sourceLabel)} tracker)</span></div><p class="sub">Every job that has been evaluated in ${esc(sourceLabel)}, most recent first. “Applied” means you submitted it. <a href="#apps" data-nav="apps">See all applications →</a></p>
-    ${t.recent.length ? `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c[0].toUpperCase() + c.slice(1)}</th>`).join("")}</tr></thead><tbody>${t.recent.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
+    ${t.recent.length ? `<div class="table-wrap"><table><thead><tr>${cols.map((c) => `<th>${c[0].toUpperCase() + c.slice(1)}</th>`).join("")}</tr></thead><tbody>${t.recent.map((r) => `<tr>${cols.map((c) => `<td${c === "company" || c === "role" ? "" : ` data-label="${c[0].toUpperCase() + c.slice(1)}"`}>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`
       : `<div class="empty"><div class="ic">${ic("send")}</div><h3>No reviewed or applied jobs yet</h3>They'll show up here once you apply.</div>`}</div>`;
 }
 
+function trackedTag(url) {
+  const k = normUrl(url);
+  const hit = k && (TRACKING?.applications || []).find((a) => a.url && normUrl(a.url) === k);
+  return hit?.status ? ` <span class="tag stopped">${esc(capWord(hit.status))}</span>` : "";
+}
 function opsShortlistCard(o) {
   const sl = STATE.opsShortlist;
   const items = sl?.items || [];
@@ -980,18 +1066,18 @@ function opsShortlistCard(o) {
       <p class="sub">Filters your pending list in two steps (instant local pre-filter + one fast AI pass) to show only roles that fit your profile — it never auto-applies.</p>
     </div>`;
   }
-  return `<div class="section-title"><h2>Jobs that suit you (AI shortlist)</h2><span class="small muted">${items.length} curated from ${fmt(sl.totalScanned || o.pipeline.pending)} pending · updated ${ago(sl.createdAt)}</span></div>
+  return `<div class="section-title"><h2 id="opsShortlistH" tabindex="-1">Jobs that suit you (AI shortlist)</h2><span class="small muted">${items.length} curated from ${fmt(sl.totalScanned || o.pipeline.pending)} pending · updated ${ago(sl.createdAt)}</span></div>
   <div class="card">
     <div class="card-head"><div><b>Pick a role and apply when ready</b><div class="small muted">Nothing is submitted unless you choose Auto-apply on a job you have checked.</div></div>
       <div class="row" style="gap:8px"><button class="btn sm ai" data-run="ops-filter-ai">${ic("spark")}Re-filter</button><button class="btn sm" id="opsShortlistClear">Clear</button></div>
     </div>
     <div class="table-wrap" style="margin-top:10px;max-height:none"><table><thead><tr><th>Fit</th><th>Company</th><th>Role &amp; why it suits you</th><th class="col-loc">Location</th><th class="acts-sticky">Actions</th></tr></thead><tbody>
       ${items.map((i) => `<tr>
-        <td><span class="tag ${i.fit >= 80 ? "ok" : "running"}">${i.fit}%</span></td>
+        <td data-label="Fit"><span class="tag ${i.fit >= 80 ? "ok" : "running"}">${i.fit}%</span></td>
         <td class="company" title="${esc(i.company)}">${esc(i.company)}</td>
-        <td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a><div class="small muted">${esc(i.reason)}</div></td>
-        <td class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag ok" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag running" style="margin-right:6px">Remote</span>` : ""}${esc(i.location || "—")}</td>
-        <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-tip="Agent fills form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button><button type="button" class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-tip="Full AI review &amp; report">${ic("spark")}<span class="bl">Review</span></button>${rowMenu(i.company, [askJobBtn(i.url, i.company, i.role, i.location, true), manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true), skipBtn(i.url, i.company, i.role, "ops", true)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" data-tip="After verifying this job, fill and submit automatically">${ic("zap")}Auto-apply (submits)</button>`)}</div></td>
+        <td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a>${trackedTag(i.url)}<div class="small muted">${esc(i.reason)}</div></td>
+        <td data-label="Location" class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag stopped" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag stopped" style="margin-right:6px">Remote</span>` : ""}${esc(i.location || "—")}</td>
+        <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Fill form: ${jobName(i.company, i.role)}" data-tip="Agent fills form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button><button type="button" class="btn sm ai-text" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Review ${jobName(i.company, i.role)}" data-tip="Full AI review &amp; report">${ic("spark")}<span class="bl">Review</span></button>${rowMenu(i.company, [askJobBtn(i.url, i.company, i.role, i.location, true), manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true), skipBtn(i.url, i.company, i.role, "ops", true)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Auto-apply (submits): ${jobName(i.company, i.role)}" data-tip="After verifying this job, fill and submit automatically">${ic("zap")}Auto-apply (submits)</button>`)}</div></td>
       </tr>`).join("")}
     </tbody></table></div>
   </div>`;
@@ -1038,6 +1124,7 @@ function schedulePipelineLoad() {
   clearTimeout(pipeTimer);
   pipeTimer = setTimeout(() => {
     pipeTimer = null;
+    announceWanted = 0;
     loadPipeline(true);
   }, 250);
 }
@@ -1063,7 +1150,7 @@ async function loadPipeline(force = false) {
   pipeErrorSig = null;
   pipePendingKey = key;
   pipePendingSig = sig;
-  if (page === "ops") render(true);
+  if (page === "ops" && !rendering) render(true); // renderOps reads the loading state itself
   const params = new URLSearchParams({
     where: ui.opsWhere || "all",
     fresh: ui.opsFresh || "all",
@@ -1115,23 +1202,24 @@ function renderOps() {
   return `
   <div class="topbar"><div><h1>career-ops</h1><p class="lead">Searches company job boards for free, keeps a list of jobs that match your titles, and uses AI to score each one against your CV.</p></div>
     <span class="pill"><span class="dot ${activeStages().has("ops:scan") ? "busy" : "on"}"></span>${activeStages().has("ops:scan") ? "Searching now" : "Last search " + ago(o.scan.lastAt)} · ${o.scan.portals.reachable}/${o.scan.portals.total} job boards reachable</span></div>
+  ${o.pipeline.pending && STATE.opsShortlist?.items?.length ? `<nav class="jump-links" aria-label="On this page"><button type="button" class="btn sm" data-jump="opsShortlistH">Shortlist (${fmt(STATE.opsShortlist.items.length)})</button><button type="button" class="btn sm" data-jump="opsPendingH">All pending (${fmt(o.pipeline.pending)})</button></nav>` : ""}
   ${actionCards("ops")}
-  <section class="grid g4">
+  ${opsShortlistCard(o)}
+  <section class="grid g4 ops-stats">
     ${stat("search", "Jobs scanned", fmt(o.scan.historyRows), `career-ops history · ${fmt(o.history.byStatus.added || 0)} added to list`)}
     ${stat("inbox", "Waiting for review", fmt(o.pipeline.pending), `career-ops pending · ${fmt((o.pipeline.byRegion || {}).india || 0)} in India · ${fmt(o.pipeline.processed)} handled`)}
     ${stat("file", "Reviewed by AI", fmt(o.tracker.total), `career-ops tracker · ${fmt(o.reports.count)} full reports`)}
     ${stat("send", "Applied", fmt(appliedTotal()), `SQLite total · ${fmt(o.tracker.total)} evaluated in career-ops`)}
   </section>
-  ${opsShortlistCard(o)}
-  <div class="section-title"><h2>Jobs waiting for your review</h2><span class="small muted">India first, then remote, then abroad · ${pipeCountLabel}</span></div>
-  <div class="card">
+  <div class="section-title"><h2 id="opsPendingH" tabindex="-1">Jobs waiting for your review</h2><span class="small muted">India first, then remote, then abroad · ${pipeCountLabel}</span></div>
+  <div class="card"${pipeData && !pipeLoading ? ` data-results="${fmt(totalMatches)} pending jobs match"` : ""}>
     <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--hairline);width:100%">
       <input id="opsAddUrl" type="url" aria-label="Single job URL to scrape and add" value="${esc(ui.opsAddUrl)}" placeholder="Paste single job URL to scrape & add (e.g. https://job-boards.greenhouse.io/embed/job_app?for=...)" style="flex:1;min-width:min(260px,100%)" autocomplete="off">
       <button class="btn sm primary" id="opsAddUrlBtn" ${ui.opsAdding ? "disabled" : ""}>${ic("plus")}${ui.opsAdding ? "Scraping…" : "Scrape & add job"}</button>
     </div>
     ${ui.opsLastAdded ? `<div class="note" style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <span>✓ <b>${esc(ui.opsLastAdded.company)}</b> — <a href="${esc(ui.opsLastAdded.url)}" target="_blank" rel="noopener">${esc(ui.opsLastAdded.role)}</a>${ui.opsLastAdded.location ? ` · ${esc(ui.opsLastAdded.location)}` : ""} <span class="tag ok">${esc(ui.opsLastAdded.method)}</span>${ui.opsLastAdded.duplicate ? " (already in list)" : " (added to pending list)"}</span>
-      <span class="row" style="gap:6px;flex-wrap:wrap">${askJobBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, ui.opsLastAdded.location || "", true)} <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(ui.opsLastAdded.url)}">${ic("spark")}Review</button> ${manualApplyBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, "career-ops-manual", ui.opsLastAdded.location || "", true)}</span>
+      <span class="row" style="gap:6px;flex-wrap:wrap">${askJobBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, ui.opsLastAdded.location || "", true)} <button class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(ui.opsLastAdded.url)}" data-company="${esc(ui.opsLastAdded.company)}" data-role="${esc(ui.opsLastAdded.role)}" aria-label="Review ${jobName(ui.opsLastAdded.company, ui.opsLastAdded.role)}">${ic("spark")}Review</button> ${manualApplyBtn(ui.opsLastAdded.url, ui.opsLastAdded.company, ui.opsLastAdded.role, "career-ops-manual", ui.opsLastAdded.location || "", true)}</span>
     </div>` : ""}
     <div class="toolbar">
       <label class="search">${ic("search")}<input id="opsQ" aria-label="Filter pending jobs by company, role, or city" placeholder="Filter by company, role or city…" value="${esc(ui.opsFilter)}" autocomplete="off"></label>
@@ -1140,9 +1228,9 @@ function renderOps() {
     </div>
     ${pipeError ? `<div class="empty"><div class="ic">${ic("x")}</div><h3>Couldn't load pending jobs</h3><p class="small muted">${esc(pipeError)}</p><button class="btn sm" data-retry="pipeline">Retry</button></div>`
       : !pipeData && pipeLoading ? `<div class="empty"><h3>Loading pending jobs…</h3></div>`
-      : visibleRows.length ? `<div class="table-wrap" style="max-height:none"><table><thead><tr><th>Company</th><th>Role</th><th class="col-loc">Location</th><th class="col-date">Posted</th><th class="acts-sticky">Actions</th></tr></thead><tbody>
-      ${visibleRows.map((i) => `<tr><td class="company" title="${esc(i.company)}">${esc(i.company)}</td><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a></td><td class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag ok" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag running" style="margin-right:6px">Remote</span>` : ""}${esc(i.location)}</td><td class="small muted col-date cell-nowrap">${i.posted ? ago(i.posted) : "—"}</td>
-        <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm primary" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-tip="Agent fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button><button type="button" class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-tip="AI scores how well this job fits you">${ic("spark")}<span class="bl">Review</span></button>${rowMenu(i.company, [`<button type="button" class="btn sm" data-quick="ops-liveness" data-url="${esc(i.url)}" data-tip="Check it's still accepting applications (free)">${ic("check")}<span class="bl">Still open?</span></button>`, askJobBtn(i.url, i.company, i.role, i.location, true), manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true), skipBtn(i.url, i.company, i.role, "ops", true)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" data-tip="After verifying this job, fill and submit automatically">${ic("zap")}Auto-apply (submits)</button>`)}</div></td></tr>`).join("")}
+      : visibleRows.length ? `<p class="small muted keys-hint" id="opsKeys">With a row focused: J and K move, S skips, R reviews.</p><div class="table-wrap" id="opsPending" style="max-height:none"><table><thead><tr><th>Company</th><th>Role</th><th class="col-loc">Location</th><th class="col-date">Posted</th><th class="acts-sticky">Actions</th></tr></thead><tbody>
+      ${visibleRows.map((i) => `<tr><td class="company" title="${esc(i.company)}">${esc(i.company)}</td><td><a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(i.role)}</a></td><td data-label="Location" class="loc col-loc" title="${esc(i.location)}">${i.region === "india" ? `<span class="tag stopped" style="margin-right:6px">India</span>` : i.region === "remote" ? `<span class="tag stopped" style="margin-right:6px">Remote</span>` : ""}${esc(i.location)}</td><td data-label="Posted" class="small muted col-date cell-nowrap">${i.posted ? ago(i.posted) : "—"}</td>
+        <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm ai-text" data-quick="ops-eval-url-ai" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Review ${jobName(i.company, i.role)}" data-tip="AI scores how well this job fits you">${ic("spark")}<span class="bl">Review</span></button>${quietSkipBtn(i.url, i.company, i.role, "ops")}${rowMenu(i.company, [`<button type="button" class="btn sm" data-quick="ops-fill-form" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Fill form: ${jobName(i.company, i.role)}" data-tip="Agent fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button>`, `<button type="button" class="btn sm" data-quick="ops-liveness" data-url="${esc(i.url)}" data-tip="Check it's still accepting applications (free)">${ic("check")}<span class="bl">Still open?</span></button>`, askJobBtn(i.url, i.company, i.role, i.location, true), manualApplyBtn(i.url, i.company, i.role, "career-ops-manual", i.location, true)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(i.url)}" data-company="${esc(i.company)}" data-role="${esc(i.role)}" aria-label="Auto-apply (submits): ${jobName(i.company, i.role)}" data-tip="After verifying this job, fill and submit automatically">${ic("zap")}Auto-apply (submits)</button>`)}</div></td></tr>`).join("")}
       </tbody></table></div>
       ${opsRemaining > 0 ? `<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px">
         <span class="small muted">Showing ${fmt(visibleRows.length)} of ${fmt(totalMatches)} pending jobs${pipeLoading ? " · updating…" : ""}</span>
@@ -1184,7 +1272,7 @@ function renderAio() {
             ${r.gaps.length ? `<div class="sl-list gap"><b>Gaps</b><ul>${r.gaps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}</details>` : ""}
         </div>
         <div class="sl-score">${r.score}<small>/100</small></div>
-        <div class="sl-acts"><button type="button" class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}Fill form</button>${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? askJobBtn(r.url, r.company, r.title, r.location || "", false) : `<button type="button" class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}${rowMenu(r.company, [(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : askJobBtn(r.url, r.company, r.title, r.location || "", false), (r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : manualApplyBtn(r.url, r.company, r.title, "ai-job-search-manual", r.location || "", false), skipBtn(r.url, r.company, r.title, "aio")])}</div>
+        <div class="sl-acts"><button type="button" class="btn sm" data-quick="aio-fill-form" data-url="${esc(r.url)}" data-company="${esc(r.company)}" data-role="${esc(r.title)}" aria-label="Fill form: ${jobName(r.company, r.title)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}Fill form</button>${(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? askJobBtn(r.url, r.company, r.title, r.location || "", false).replace("btn sm ai", "btn sm ai-text") : `<button type="button" class="btn sm ai-text" data-quick="aio-apply-ai" data-url="${esc(r.url)}" data-company="${esc(r.company)}" data-role="${esc(r.title)}" aria-label="CV & letter: ${jobName(r.company, r.title)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}CV & letter</button>`}${rowMenu(r.company, [(r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : askJobBtn(r.url, r.company, r.title, r.location || "", false), (r.aioTracked || APPLIED_RE.test(r.tracked || "")) ? "" : manualApplyBtn(r.url, r.company, r.title, "ai-job-search-manual", r.location || "", false), skipBtn(r.url, r.company, r.title, "aio")])}</div>
       </div>`).join("")}</div>
       ${a.rank.top.length > 10 ? `<div style="text-align:center;margin-top:12px"><button class="btn sm" data-slall="1">${ui.slAll ? "Show top 10" : `Show all ${a.rank.top.length}`}</button></div>` : ""}`
       : `<div class="empty"><div class="ic">${ic("spark")}</div><h3>No shortlist yet</h3>${a.scrape.seen ? `${fmt(a.scrape.seen)} jobs found — rank them to build your shortlist (pre-screened fit badges are shown below).<div style="margin-top:14px">${actionBtn("aio-rank-ai")}</div>` : `Start with “Find jobs for me”, then “Rank the jobs found”.<div style="margin-top:14px">${actionBtn("aio-scrape-ai")}</div>`}</div>`}
@@ -1194,12 +1282,12 @@ function renderAio() {
   </div>
   <div class="section-title"><h2>Jobs ai-job-search found</h2><span class="small muted">${fmt(a.scrape.seen)} total · ${fmt(openJobs.length)} still open</span></div>
   <div class="card">
-    <div class="toolbar"><div class="seg" role="group" aria-label="Filter found jobs">${[["open", `Still open (${openJobs.length})`], ["all", `All (${a.scrape.jobs.length})`]].map(([k, l]) => `<button type="button" aria-pressed="${ui.aioShow === k}" data-aioshow="${k}" class="${ui.aioShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+    <div class="toolbar" data-results="${shown.length} jobs shown"><div class="seg" role="group" aria-label="Filter found jobs">${[["open", `Still open (${openJobs.length})`], ["all", `All (${a.scrape.jobs.length})`]].map(([k, l]) => `<button type="button" aria-pressed="${ui.aioShow === k}" data-aioshow="${k}" class="${ui.aioShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     ${shown.length ? `<div class="table-wrap" style="max-height:none"><table><thead><tr><th>Company</th><th>Role</th><th class="col-loc">Location</th><th>Fit</th><th class="col-date">Status</th><th class="acts-sticky">Actions</th></tr></thead><tbody>
-      ${shown.map((j) => `<tr><td class="company" title="${esc(j.company)}">${esc(j.company)}</td><td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></td><td class="loc col-loc" title="${esc(j.location)}">${esc(j.location || "—")}</td>
-        <td>${j.score != null ? `<b>${esc(j.score)}/100</b>` : j.fit ? `<span class="tag ${j.fit === "high" ? "ok" : "stopped"}">${esc(FIT_TXT[j.fit] || j.fit)}</span>` : "—"}</td>
-        <td class="col-date">${j.tracked && APPLIED_RE.test(j.tracked) ? `<span class="tag ok">Applied</span>` : `<span class="tag ${j.status === "expired" ? "failed" : j.status === "new" ? "running" : "stopped"}">${esc(STATUS_AIO[j.status] || j.status || "—")}</span>`}</td>
-        <td class="acts acts-sticky"><div class="acts-group">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button type="button" class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button type="button" class="btn sm primary" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button><button type="button" class="btn sm ai" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button>${rowMenu(j.company, [askJobBtn(j.url, j.company, j.title, j.location || "", true), manualApplyBtn(j.url, j.company, j.title, "ai-job-search-manual", j.location || "", true), skipBtn(j.url, j.company, j.title, "aio", true)])}`}</div></td></tr>`).join("")}
+      ${shown.map((j) => `<tr><td class="company" title="${esc(j.company)}">${esc(j.company)}</td><td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a></td><td data-label="Location" class="loc col-loc" title="${esc(j.location)}">${esc(j.location || "—")}</td>
+        <td data-label="Fit">${j.score != null ? `<b>${esc(j.score)}/100</b>` : j.fit ? `<span class="tag ${j.fit === "high" ? "ok" : "stopped"}">${esc(FIT_TXT[j.fit] || j.fit)}</span>` : "—"}</td>
+        <td data-label="Status" class="col-date">${j.tracked && APPLIED_RE.test(j.tracked) ? `<span class="tag ok">Applied</span>` : `<span class="tag ${j.status === "expired" ? "failed" : j.status === "new" ? "running" : "stopped"}">${esc(STATUS_AIO[j.status] || j.status || "—")}</span>`}</td>
+        <td class="acts acts-sticky"><div class="acts-group">${j.tracked && APPLIED_RE.test(j.tracked) ? `<a href="#apps" data-nav="apps" class="small">See application</a>` : j.status === "expired" ? `<span class="small muted">Closed</span>` : j.status === "skipped" ? `<button type="button" class="btn sm" data-unskip="1" ${skipAttrs(j.url, j.company, j.title, "aio")}>Bring back</button>` : `<button type="button" class="btn sm" data-quick="aio-fill-form" data-url="${esc(j.url)}" data-company="${esc(j.company)}" data-role="${esc(j.title)}" aria-label="Fill form: ${jobName(j.company, j.title)}" data-tip="${agentName()} fills the application form; you press Submit">${ic("form")}<span class="bl">Fill form</span></button><button type="button" class="btn sm ai-text" data-quick="aio-apply-ai" data-url="${esc(j.url)}" data-company="${esc(j.company)}" data-role="${esc(j.title)}" aria-label="CV & letter: ${jobName(j.company, j.title)}" data-tip="Check the fit, then write a tailored CV + cover letter">${ic("spark")}<span class="bl">CV & letter</span></button>${rowMenu(j.company, [askJobBtn(j.url, j.company, j.title, j.location || "", true), manualApplyBtn(j.url, j.company, j.title, "ai-job-search-manual", j.location || "", true), skipBtn(j.url, j.company, j.title, "aio", true)])}`}</div></td></tr>`).join("")}
       </tbody></table></div>` : `<div class="empty"><div class="ic">${ic("search")}</div><h3>${a.scrape.seen ? "No open jobs right now" : "No jobs found yet"}</h3>${a.scrape.seen ? "All the jobs found so far have closed. Run “Find jobs for me” again." : "Run “Find jobs for me” to start."}</div>`}
   </div>
   <section class="grid g2">
@@ -1352,14 +1440,14 @@ function pfEnrichCard(f, fields) {
         const k = normSkillKey(s.name);
         const already = s.alreadyAdded || savedKeys.has(k);
         const picked = draftKeys.has(k);
-        return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" data-pickskill="${esc(s.name)}" title="${already ? "Already saved in your profile (click to add anyway)" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : ""}${esc(s.name)}</button>`;
+        return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" aria-pressed="${picked}" data-pickskill="${esc(s.name)}" title="${already ? "Already saved in your profile (click to add anyway)" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : ""}${esc(s.name)}</button>`;
       }).join("")}</div>` : `<p class="small muted" style="margin:0">No standard skill names found in this resume.</p>`}
     </div>` : ""}
     <div class="pf-skill-picker">
       <div class="pf-skill-head">
         <b>Common skills</b>
         <div class="pill-row">
-          ${COMMON_SKILL_CATS.map(([id, label]) => `<button type="button" class="pill-btn ${(f.skillCat || "all") === id ? "on" : ""}" data-skillcat="${id}">${label}</button>`).join("")}
+          ${COMMON_SKILL_CATS.map(([id, label]) => `<button type="button" class="pill-btn ${(f.skillCat || "all") === id ? "on" : ""}" aria-pressed="${(f.skillCat || "all") === id}" data-skillcat="${id}">${label}</button>`).join("")}
         </div>
       </div>
       <div class="chipset">
@@ -1367,7 +1455,7 @@ function pfEnrichCard(f, fields) {
           const k = normSkillKey(name);
           const already = savedKeys.has(k);
           const picked = draftKeys.has(k);
-          return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" data-pickskill="${esc(name)}" title="${already ? "Already saved in your profile" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : "+ "}${esc(name)}</button>`;
+          return `<button type="button" class="chip ${picked ? "on" : ""} ${already ? "is-saved" : ""}" aria-pressed="${picked}" data-pickskill="${esc(name)}" title="${already ? "Already saved in your profile" : "Click to toggle in Skill input"}">${picked ? "✓ " : already ? "Saved · " : "+ "}${esc(name)}</button>`;
         }).join("") : `<span class="small muted">All common skills in this category are already shown above.</span>`}
       </div>
     </div>` : "";
@@ -1405,7 +1493,7 @@ function pfGapsCard(gaps, f) {
     <p class="sub">In one tool's profile but not the other's, so that tool can't use them. Pick the ones that are true and add them to both.</p>
     ${[["ai-job-search", "career-ops"], ["career-ops", "ai-job-search"]].map(([from, to]) => {
       const list = real.filter((g) => g.from === from);
-      return list.length ? `<div class="fact-group-label">In ${from} · missing from ${to}</div><div class="chipset" style="margin-top:8px">${list.map((g) => `<button type="button" class="chip ${picked.includes(g.s) ? "on" : ""}" data-gap="${esc(g.s)}">${picked.includes(g.s) ? "✓ " : ""}${esc(g.s)}</button>`).join("")}</div>` : "";
+      return list.length ? `<div class="fact-group-label">In ${from} · missing from ${to}</div><div class="chipset" style="margin-top:8px">${list.map((g) => `<button type="button" class="chip ${picked.includes(g.s) ? "on" : ""}" aria-pressed="${picked.includes(g.s)}" data-gap="${esc(g.s)}">${picked.includes(g.s) ? "✓ " : ""}${esc(g.s)}</button>`).join("")}</div>` : "";
     }).join("")}
     <div class="pf-actions"><button class="btn primary sm" id="pfGapAdd" ${picked.length ? "" : "disabled"}>${ic("plus")}${picked.length ? `Add ${picked.length} to both tools` : "Add to both tools"}</button><button class="btn sm ghost" data-gapall>${allSelected ? "Deselect all" : "Select all"}</button>${picked.length ? "" : `<span class="small muted">Select one or more skills above to enable.</span>`}</div>
     ${placeholderNote}
@@ -1543,7 +1631,7 @@ function baseResumeCard(opts = {}) {
       : `<div><b>No base resume yet</b><div class="small muted">Upload a PDF or DOCX below, or paste your resume text. Both tools use it to score jobs and write CVs.</div></div>`}
     </div>
     <div class="resume-upload-box">
-      <div class="small muted" style="font-weight:550">Upload a new version</div>
+      <div class="small muted" style="font-weight:500">Upload a new version</div>
       <input type="file" id="baseResFile" accept=".pdf,.docx,.md,.txt,.tex" aria-label="Choose a resume file">
       <div class="up-row">
         <button class="btn primary sm" id="baseResUploadBtn" ${baseResumeSaving ? "disabled" : ""}>${ic("plus")}${baseResumeSaving ? "Uploading…" : "Upload base resume"}</button>
@@ -1735,7 +1823,7 @@ async function saveProfileForm() {
 // ---------- Applications ----------
 let TRACKING = null, trackingLoading = false, trackingError = null, trackingSyncing = false;
 const TRACK_STATUSES = ["pending", "reviewed", "applied", "interview", "offer", "rejected", "skipped"];
-ui.track = { status: "all", search: "", showAdd: false, pageSize: 20, limit: 20, form: { company: "", role: "", url: "", status: "applied", notes: "" }, markSent: {} };
+ui.track = { status: "active", search: "", showAdd: false, pageSize: 20, limit: 20, form: { company: "", role: "", url: "", status: "applied", notes: "" }, markSent: {} };
 async function loadTracking() {
   if (trackingLoading) return;
   trackingLoading = true; trackingError = null;
@@ -1755,6 +1843,7 @@ function trackStatusMatch(appStatus, filter) {
   if (!filter || filter === "all") return true;
   const s = String(appStatus || "").toLowerCase().trim();
   if (s === filter) return true;
+  if (filter === "active") return ["applied", "interview", "offer", "pending"].some((f) => trackStatusMatch(s, f));
   if (filter === "applied") return /applied|aplicad/i.test(s);
   if (filter === "interview") return /interview|responded|entrevista|screen/i.test(s);
   if (filter === "offer") return /offer|hired|accepted|oferta/i.test(s);
@@ -1781,6 +1870,8 @@ async function syncTracking() {
     render(true);
   }
 }
+let addingApp = false, addingRow = false;
+const invalid = (bad, errId) => (bad ? `aria-invalid="true" aria-describedby="${errId}"` : "");
 async function addTrackedApp() {
   const f = ui.track.form;
   const company = ($("#trackCompany")?.value ?? f.company ?? "").trim();
@@ -1788,7 +1879,15 @@ async function addTrackedApp() {
   const url = ($("#trackUrl")?.value ?? f.url ?? "").trim();
   const status = $("#trackStatus")?.value ?? f.status ?? "applied";
   const notes = ($("#trackNotes")?.value ?? f.notes ?? "").trim();
-  if (!company || !role) return toast("Company and role are required");
+  if (addingApp) return;
+  Object.assign(ui.track.form, { company, role, url, status, notes });
+  ui.track.addError = !company && !role ? "Enter a company and a role before saving." : !company ? "Enter a company before saving." : !role ? "Enter a role before saving." : "";
+  if (ui.track.addError) {
+    render(true);
+    $(company ? "#trackRole" : "#trackCompany")?.focus();
+    return;
+  }
+  addingApp = true;
   try {
     const r = await fetch("/api/tracking/app", {
       method: "POST",
@@ -1801,11 +1900,30 @@ async function addTrackedApp() {
     ui.track.showAdd = false;
     await Promise.all([loadTracking(), refresh(true)]);
     toast(`Logged ${company} · ${role}`);
+    render(true);
   } catch (e) {
     toastError(friendlyError(e, "logging this application"));
+  } finally {
+    addingApp = false;
   }
 }
+// Puts a status back. A date stamped by the change itself (moving to Applied) is cleared again.
+async function restoreStatus(id, prev) {
+  try {
+    const r = await fetch("/api/sheet/update", { method: "POST", headers: H, body: JSON.stringify({ id: Number(id), status: prev.status, ...(prev.dateApplied ? { dateApplied: prev.dateApplied } : { clearDateApplied: true }) }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "Couldn't undo that change");
+    await Promise.all([loadSheet(), loadTracking(), refresh(true)]);
+    toast(`Status back to ${prev.status}`);
+    render(true);
+  } catch (e) {
+    toastError(friendlyError(e, "undoing this status"));
+  }
+}
+const statusToast = (msg, id, prev) => toast(msg, prev?.status ? { label: "Undo", run: () => restoreStatus(id, prev) } : null);
 async function updateTrackStatus(id, status) {
+  const before = (TRACKING?.applications || []).find((x) => String(x.id) === String(id));
+  const prev = before && { status: before.status, dateApplied: before.applied_at || "" };
   try {
     const r = await fetch("/api/tracking/status", {
       method: "POST",
@@ -1815,7 +1933,7 @@ async function updateTrackStatus(id, status) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || `Couldn't update status (HTTP ${r.status})`);
     await Promise.all([loadTracking(), refresh(true)]);
-    toast(`Updated status to ${status}`);
+    statusToast(`Updated status to ${status}`, id, prev);
   } catch (e) {
     toastError(friendlyError(e, "updating this status"));
     render(true);
@@ -2072,10 +2190,10 @@ async function runCoverLetter(saveOnly) {
 function renderTrackingCard() {
   if (!TRACKING) {
     if (trackingError) {
-      return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>SQLite Application Tracker &amp; Resume Versions</h2><button class="btn sm" data-retry="tracking">Retry</button></div><p class="small muted">${esc(trackingError)}</p></section>`;
+      return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>Your applications</h2><button class="btn sm" data-retry="tracking">Retry</button></div><p class="small muted">${esc(trackingError)}</p></section>`;
     }
     loadTracking();
-    return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>SQLite Application Tracker &amp; Resume Versions</h2><span class="small muted">Loading…</span></div></section>`;
+    return `<section class="card" style="margin-bottom:16px"><div class="card-head"><h2>Your applications</h2><span class="small muted">Loading…</span></div></section>`;
   }
   const allApps = TRACKING.applications || [];
   const q = (ui.track.search || "").trim().toLowerCase();
@@ -2091,30 +2209,31 @@ function renderTrackingCard() {
   const f = ui.track.form;
   return `<section class="card" style="margin-bottom:16px">
     <div class="card-head">
-      <div><h2>SQLite Application Tracker &amp; Resume Versions</h2><p class="sub" style="margin:2px 0 0">Every job gets its own git-ignored folder in <code>local-data/applications/&lt;company&gt;/&lt;job&gt;/</code> with versioned CVs sent (<code>v1</code>, <code>v2</code>…).</p></div>
+      <div><h2>Your applications</h2><p class="sub" style="margin:2px 0 0">Every job gets its own git-ignored folder in <code>local-data/applications/&lt;company&gt;/&lt;job&gt;/</code> with versioned CVs sent (<code>v1</code>, <code>v2</code>…).</p></div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         <button class="btn sm" id="trackSyncBtn" ${trackingSyncing ? "disabled" : ""}>${ic("pulse")}${trackingSyncing ? "Syncing…" : "Sync from tools"}</button>
         <button class="btn sm primary" id="trackToggleAdd">${ic("plus")}${ui.track.showAdd ? "Close form" : "Log application"}</button>
       </div>
     </div>
-    ${ui.track.showAdd ? `<div style="padding:14px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2);margin:12px 0">
+    ${ui.track.showAdd ? `<form novalidate id="trackAddForm" style="padding:14px;border:1px solid var(--grid);border-radius:12px;background:var(--surface-2);margin:12px 0">
       <div class="pf-grid">
-        <label class="field">Company *<input id="trackCompany" value="${esc(f.company)}" placeholder="e.g. Acme Corp" autocomplete="off"></label>
-        <label class="field">Role *<input id="trackRole" value="${esc(f.role)}" placeholder="e.g. Senior Backend Engineer" autocomplete="off"></label>
+        <label class="field">Company *<input id="trackCompany" required ${invalid(ui.track.addError && !f.company.trim(), "trackAddErr")} value="${esc(f.company)}" placeholder="e.g. Acme Corp" autocomplete="off"></label>
+        <label class="field">Role *<input id="trackRole" required ${invalid(ui.track.addError && !f.role.trim(), "trackAddErr")} value="${esc(f.role)}" placeholder="e.g. Senior Backend Engineer" autocomplete="off"></label>
         <label class="field">Job URL<input id="trackUrl" type="url" value="${esc(f.url)}" placeholder="https://…" autocomplete="off"></label>
         <label class="field">Status<select id="trackStatus">${TRACK_STATUSES.map((st) => `<option value="${st}" ${f.status === st ? "selected" : ""}>${esc(st)}</option>`).join("")}</select></label>
         <label class="field full">Notes<input id="trackNotes" value="${esc(f.notes)}" placeholder="Referral, recruiter contact, salary range…" autocomplete="off"></label>
       </div>
+      <div class="err-text" id="trackAddErr" role="alert" style="margin-top:8px">${esc(ui.track.addError || "")}</div>
       <div class="pf-actions" style="margin-top:10px">
-        <button class="btn sm primary" id="trackAddBtn">${ic("check")}Save application</button>
-        <button class="btn sm ghost" id="trackCancelAdd">Cancel</button>
+        <button type="submit" class="btn sm primary" id="trackAddBtn">${ic("check")}Save application</button>
+        <button type="button" class="btn sm ghost" id="trackCancelAdd">Cancel</button>
       </div>
-    </div>` : ""}
-    <div class="toolbar" style="margin-top:12px">
+    </form>` : ""}
+    <div class="toolbar" data-results="${filtered.length} applications match" style="margin-top:12px">
       <div class="pill-row">
-        ${["all", ...TRACK_STATUSES].map((st) => {
+        ${["active", "all", ...TRACK_STATUSES].map((st) => {
           const cnt = st === "all" ? allApps.length : allApps.filter((a) => trackStatusMatch(a.status, st)).length;
-          return `<button class="pill-btn ${ui.track.status === st ? "on" : ""}" data-trackfilter="${st}">${esc(capWord(st))} <span class="muted">(${cnt})</span></button>`;
+          return `<button type="button" class="pill-btn ${ui.track.status === st ? "on" : ""}" aria-pressed="${ui.track.status === st}" data-trackfilter="${st}">${esc(capWord(st))} <span class="muted">(${cnt})</span></button>`;
         }).join("")}
       </div>
       <div class="search" style="min-width:min(220px,100%);max-width:320px">${ic("search")}<input id="trackSearch" aria-label="Search tracked applications" value="${esc(ui.track.search)}" placeholder="Search company, role, folder…" autocomplete="off"></div>
@@ -2129,24 +2248,23 @@ function renderTrackingCard() {
           const markSent = ui.track.markSent[app.id] ?? true;
           return `<tr>
             <td>
-              <div><b>${esc(app.company)}</b>${app.source ? ` <span class="tag stopped">${esc(app.source)}</span>` : ""}${app.score ? ` <span class="small muted">· ${esc(app.score)}</span>` : ""}</div>
+              <div><b>${esc(app.company)}</b>${app.source ? ` <span class="tag stopped">${esc(sourceLabel(app.source))}</span>` : ""}${app.score ? ` <span class="small muted">· ${esc(app.score)}</span>` : ""}</div>
               <div>${app.url ? `<a href="${esc(app.url)}" target="_blank" rel="noopener">${esc(app.role)}</a>` : esc(app.role)}${app.location ? ` <span class="small muted">· ${esc(app.location)}</span>` : ""}</div>
-              <div class="mono-path">${esc(app.folder_path || "")}</div>
               ${app.notes ? `<div class="small muted" style="margin-top:3px;max-width:min(360px,100%);overflow-wrap:anywhere">${esc(app.notes)}</div>` : ""}
             </td>
-            <td class="cell-nowrap">
+            <td class="cell-nowrap" data-label="Status">
               <select data-trackstatus="${app.id}" aria-label="Status for ${esc(app.company)} ${esc(app.role)}" style="padding:5px 8px;border-radius:6px;border:1px solid var(--field-border);background:var(--surface-2);color:var(--ink);font:inherit;font-size:12.5px">
                 ${hasStd ? "" : `<option value="${esc(curStatus)}" selected>${esc(capWord(curStatus))}</option>`}
                 ${TRACK_STATUSES.map((st) => `<option value="${st}" ${curStatus.toLowerCase() === st ? "selected" : ""}>${esc(capWord(st))}</option>`).join("")}
               </select>
               ${app.applied_at ? `<div class="small muted" style="margin-top:3px">Applied ${ago(app.applied_at)}</div>` : ""}
             </td>
-            <td>
+            <td data-label="Resumes">
               ${resumes.length ? `<div class="resume-list">${resumes.map((rv) => `<a class="resume-chip" href="/api/tracking/resume/file?id=${encodeURIComponent(rv.id)}&token=${TOKEN}&download=1" download title="${esc(rv.stored_path || rv.filename)}${rv.sent_at ? " · sent " + rv.sent_at : ""}">${ic("file")}<b>v${rv.version}</b> ${esc(rv.filename)}${rv.sent_at ? ` <span class="muted">· sent</span>` : ""}</a>`).join("")}</div>` : `<span class="small muted">None attached</span>`}
             </td>
             <td class="acts">
               <div class="acts-group">
-                <button type="button" class="btn sm" data-coverletter="${app.id}">${ic("file")}Cover letter</button>
+                <button type="button" class="btn sm" data-coverletter="${app.id}" aria-label="Cover letter for ${jobName(app.company, app.role)}">${ic("file")}Cover letter</button>
                 <input type="file" accept=".pdf,.docx,.md,.txt,.tex" data-cvfile="${app.id}" style="display:none">
                 <details class="row-more">
                   <summary class="btn sm ghost" aria-label="Resume actions for ${esc(app.company)}" title="Attach or manage resumes">Resume ${ic("more")}</summary>
@@ -2156,6 +2274,7 @@ function renderTrackingCard() {
                     <button type="button" class="btn sm" data-uploadcv="${app.id}">${ic("plus")}Upload CV version</button>
                     <button type="button" class="btn sm" data-usebase="${app.id}" ${TRACKING.baseResume ? "" : `disabled title="Upload a base resume in My profile first"`}>Use base resume</button>
                     <button type="button" class="btn sm" data-usebest="${app.id}">Use best CV</button>
+                    ${app.folder_path ? `<div class="menu-sep" role="separator"></div><button type="button" class="btn sm" data-copypath="${esc(app.folder_path)}">${ic("file")}Copy folder path</button>` : ""}
                   </div>
                 </details>
               </div>
@@ -2226,7 +2345,7 @@ async function loadSheet() {
   } catch (e) {
     sheetError = friendlyError(e, "loading Sheet Tracker");
   } finally { sheetLoading = false; }
-  if (page === "sheet") render(true);
+  if (page === "sheet" || page === "overview") render(true);
 }
 
 async function saveSheetConfig() {
@@ -2292,12 +2411,15 @@ async function pushAllToSheet() {
 }
 
 async function updateSheetCell(id, patch) {
+  const before = patch.status !== undefined && (SHEET?.rows || []).find((x) => String(x.id) === String(id));
+  const prev = before && before.statusLower !== patch.status && { status: before.statusLower, dateApplied: before.dateApplied };
   try {
     const r = await fetch("/api/sheet/update", { method: "POST", headers: H, body: JSON.stringify({ id: Number(id), ...patch }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || "Couldn't save sheet cell");
     await Promise.all([loadSheet(), loadTracking(), refresh(true)]);
-    toast("Saved to Sheet Tracker");
+    if (prev) statusToast(`Status set to ${patch.status}`, id, prev);
+    else toast("Saved to Sheet Tracker");
   } catch (e) {
     toastError(friendlyError(e, "saving this cell"));
     render(true);
@@ -2320,13 +2442,16 @@ async function addSheetRow() {
     url: ($("#shAddUrl")?.value ?? f.url ?? "").trim(),
     notes: ($("#shAddNotes")?.value ?? f.notes ?? "").trim(),
   };
-  if (!body.company && !body.role) {
-    ui.sheet.addError = "Enter a Company Name or Role before saving.";
+  if (addingRow) return;
+  Object.assign(ui.sheet.form, body);
+  if (!body.company || !body.role) {
+    ui.sheet.addError = !body.company && !body.role ? "Enter a Company Name and a Role before saving." : !body.company ? "Enter a Company Name before saving." : "Enter a Role before saving.";
     render(true);
-    $("#shAddCompany")?.focus();
+    $(body.company ? "#shAddRole" : "#shAddCompany")?.focus();
     return;
   }
   ui.sheet.addError = "";
+  addingRow = true;
   try {
     const r = await fetch("/api/sheet/update", { method: "POST", headers: H, body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));
@@ -2336,9 +2461,12 @@ async function addSheetRow() {
     ui.sheet.form = { company: "", role: "", jdSummary: "", dateApplied: new Date().toISOString().slice(0, 10), status: "applied", referral: "No", referrer: "", locationMode: "", compensation: "", nextStepDate: "", url: "", notes: "" };
     await Promise.all([loadSheet(), loadTracking(), refresh(true)]);
     toast("Added row to Sheet Tracker");
+    render(true);
   } catch (e) {
     ui.sheet.addError = friendlyError(e, "adding this row");
     render(true);
+  } finally {
+    addingRow = false;
   }
 }
 
@@ -2365,9 +2493,16 @@ function renderSheet() {
         : r.statusLower.includes(stFilter);
     const qOk = !q || `${r.company} ${r.role} ${r.locationMode} ${r.referrer} ${r.notes} ${r.compensation}`.toLowerCase().includes(q);
     return stOk && qOk;
-  });
+  }).sort((a, b) => Number(Boolean(b.followUpDue)) - Number(Boolean(a.followUpDue)));
+  // Phones stack each row as a tall card, so they get a page at a time.
+  let shown = rows;
+  if (phoneMedia.matches) {
+    shown = rows.slice(0, ui.sheet.limit);
+    const editRow = rows.find((r) => r.id === ui.sheet.editId);
+    if (editRow && !shown.includes(editRow)) shown.push(editRow);
+  }
   const countSt = (re) => allRows.filter((r) => re.test(r.statusLower)).length;
-  const dueCount = allRows.filter((r) => r.followUpDue).length;
+  const due = dueCount();
   const s = trackingSummary();
   const filters = [
     ["all", `All (${allRows.length})`],
@@ -2375,32 +2510,32 @@ function renderSheet() {
     ["interview", `Interview (${countSt(/interview|assessment/)})`],
     ["offer", `Offer (${countSt(/offer|hired|accepted/)})`],
     ["rejected", `Rejected (${countSt(/reject|closed/)})`],
-    ["due", `Follow-up due (${dueCount})`],
+    ["due", `Follow-up due (${due})`],
   ];
   return `
   <div class="topbar">
     <div>
       <h1>Sheet Tracker</h1>
-      <p class="lead">Holds all 15 columns from your Google Sheet in SQLite and syncs automatically whenever you apply or update an application.</p>
+      <p class="lead">Holds all 15 columns from your Google Sheet in SQLite. ${cfg.webhookUrl ? "Changes push to your Google Sheet automatically." : "Changes are saved here. Use Sync to pull from your sheet, or Export CSV to copy back."}</p>
     </div>
     <div class="row" style="gap:8px;flex-wrap:wrap">
-      <button class="btn sm" id="shToggleCfg">${ic("globe")}Google Sheet Sync</button>
+      <button class="btn sm" id="shToggleCfg">${ic("globe")}Sheet settings</button>
       <button class="btn sm" id="shCopyTsv">${ic("file")}Copy for Sheets</button>
       <a class="btn sm" href="/api/sheet/export?format=csv&all=${ui.sheet.includePending ? "1" : "0"}&token=${TOKEN}" download="job-applications-sheet.csv">${ic("arrow")}Export CSV</a>
-      <button class="btn sm primary" id="shToggleAdd">${ic("plus")}${ui.sheet.showAdd ? "Close" : "Add Row"}</button>
+      <button class="btn sm" id="shToggleAdd">${ic(ui.sheet.showAdd ? "x" : "plus")}${ui.sheet.showAdd ? "Close" : "Add Row"}</button>
     </div>
   </div>
   <section class="grid g4">
     ${stat("sheet", "Sheet Rows", fmt(allRows.length), cfg.lastSyncAt ? `Sheet synced ${ago(cfg.lastSyncAt)}` : (cfg.sheetUrl ? "Ready to sync" : "No sheet URL added"))}
     ${stat("send", "Applied", fmt(appliedTotal()), `SQLite total: ${s.applied} applied, ${s.interview} interview, ${s.offer} offer, ${s.rejected} rejected`)}
     ${stat("spark", "Interviews / Offers", fmt(interviewOfferTotal()), `SQLite total: ${s.interview} interview · ${s.offer} offer`)}
-    ${stat("pulse", "Follow-Up Due", fmt(dueCount), "Sheet rows applied 7+ days ago, not followed up")}
+    <button type="button" class="card stat stat-btn" data-duefollow="1"><span class="label"><span class="ic">${ic("pulse")}</span>Follow-Up Due</span><span class="value">${fmt(due)}</span><span class="hint">Past the next step date, or applied 7+ days ago. Show them</span></button>
   </section>
   <div class="card" style="margin-top:16px">
     <div class="card-head">
       <div>
         <b>Google Sheet Connection</b>
-        <div class="small muted">${cfg.editUrl ? `<a href="${esc(cfg.editUrl)}" target="_blank" rel="noopener">Open connected Google Sheet ↗</a>` : (cfg.sheetUrl ? "Google Sheet link saved" : "No Google Sheet linked — open Google Sheet Sync to add your sheet URL.")} · ${cfg.webhookUrl ? "2-way auto-push enabled" : "Read-only CSV pull + 1-click Export CSV / Copy TSV"}</div>
+        <div class="small muted">${cfg.editUrl ? `<a href="${esc(cfg.editUrl)}" target="_blank" rel="noopener">Open connected Google Sheet ↗</a>` : (cfg.sheetUrl ? "Google Sheet link saved" : "No Google Sheet linked — open Sheet settings to add your sheet URL.")} · ${cfg.webhookUrl ? "2-way auto-push enabled" : "Read-only CSV pull + 1-click Export CSV / Copy TSV"}</div>
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
         ${!cfg.sheetUrl ? `<button type="button" class="btn sm primary" id="shLinkBtn">${ic("globe")}Link Google Sheet</button>` : ""}
@@ -2427,27 +2562,27 @@ function renderSheet() {
       </details>
     </div>` : ""}
   </div>
-  ${ui.sheet.showAdd ? `<div class="card" style="margin-top:16px">
+  ${ui.sheet.showAdd ? `<form novalidate id="shAddForm" class="card" style="margin-top:16px">
     <div class="card-head"><b>Add Application Row</b></div>
     <div class="grid g3" style="gap:10px;margin-top:10px">
-      <label class="field">Company Name *<input id="shAddCompany" aria-label="Company name" required value="${esc(ui.sheet.form.company)}" placeholder="e.g. Acme Corp"></label>
-      <label class="field">Role *<input id="shAddRole" aria-label="Role" required value="${esc(ui.sheet.form.role)}" placeholder="e.g. Backend Engineer"></label>
+      <label class="field">Company Name *<input id="shAddCompany" aria-label="Company name" required ${invalid(ui.sheet.addError && !ui.sheet.form.company.trim(), "shAddErr")} value="${esc(ui.sheet.form.company)}" placeholder="e.g. Acme Corp"></label>
+      <label class="field">Role *<input id="shAddRole" aria-label="Role" required ${invalid(ui.sheet.addError && !ui.sheet.form.role.trim(), "shAddErr")} value="${esc(ui.sheet.form.role)}" placeholder="e.g. Backend Engineer"></label>
       <label class="field">Date Applied<input id="shAddDate" aria-label="Date applied" type="date" value="${esc(ui.sheet.form.dateApplied)}"></label>
       <label class="field">Status<select id="shAddStatus" aria-label="Application status">${["applied", "interview", "offer", "rejected", "pending", "skipped"].map((s) => `<option value="${s}" ${ui.sheet.form.status === s ? "selected" : ""}>${capWord(s)}</option>`).join("")}</select></label>
       <label class="field">Referral<select id="shAddRef" aria-label="Referral"><option value="No" ${ui.sheet.form.referral !== "Yes" ? "selected" : ""}>No</option><option value="Yes" ${ui.sheet.form.referral === "Yes" ? "selected" : ""}>Yes</option></select></label>
       <label class="field">Referrer<input id="shAddReferrer" aria-label="Referrer name and contact" value="${esc(ui.sheet.form.referrer)}" placeholder="Name &amp; contact"></label>
       <label class="field">Location / Mode<input id="shAddLoc" aria-label="Location or work mode" value="${esc(ui.sheet.form.locationMode)}" placeholder="e.g. Bengaluru · Hybrid"></label>
       <label class="field">Compensation / CTC<input id="shAddCtc" aria-label="Compensation or CTC" value="${esc(ui.sheet.form.compensation)}" placeholder="e.g. 40 LPA"></label>
-      <label class="field">Next Step Date<input id="shAddNext" aria-label="Next step or follow-up date" value="${esc(ui.sheet.form.nextStepDate)}" placeholder="Date or reminder"></label>
+      <label class="field">Next Step Date<input id="shAddNext" type="date" aria-label="Next step or follow-up date" value="${esc(ui.sheet.form.nextStepDate)}"></label>
       <label class="field">JD Link / Summary<input id="shAddJd" aria-label="JD link or summary" value="${esc(ui.sheet.form.jdSummary)}" placeholder="https://… or summary"></label>
       <label class="field">Application URL<input id="shAddUrl" aria-label="Application URL" value="${esc(ui.sheet.form.url)}" placeholder="https://…"></label>
       <label class="field">Notes<input id="shAddNotes" aria-label="Notes" value="${esc(ui.sheet.form.notes)}" placeholder="Recruiter, details…"></label>
     </div>
     <div class="err-text" id="shAddErr" role="alert" style="margin-top:8px">${esc(ui.sheet.addError || "")}</div>
-    <div class="row" style="gap:8px;margin-top:10px"><button type="button" class="btn sm primary" id="shAddSave">Save Row</button><button type="button" class="btn sm" id="shAddCancel">Cancel</button></div>
-  </div>` : ""}
+    <div class="row" style="gap:8px;margin-top:10px"><button type="submit" class="btn sm primary" id="shAddSave">Save Row</button><button type="button" class="btn sm" id="shAddCancel">Cancel</button></div>
+  </form>` : ""}
   <div class="card" style="margin-top:16px">
-    <div class="toolbar">
+    <div class="toolbar" data-results="${rows.length ? `${rows.length} rows match` : "No rows match that filter"}">
       <label class="search">${ic("search")}<input id="shQ" aria-label="Search sheet rows" placeholder="Search company, role, location, referrer, notes…" value="${esc(ui.sheet.q)}" autocomplete="off"></label>
       <div class="seg" role="group" aria-label="Filter sheet rows by status">${filters.map(([k, l]) => `<button type="button" aria-pressed="${stFilter === k}" data-shfilter="${k}" class="${stFilter === k ? "on" : ""}">${l}</button>`).join("")}</div>
       <label class="small" style="display:inline-flex;align-items:center;gap:6px"><input type="checkbox" id="shIncludePending" ${ui.sheet.includePending ? "checked" : ""}> Include unapplied queue</label>
@@ -2464,30 +2599,33 @@ function renderSheet() {
         <th title="Days Since Applied">Days</th><th title="Action / Alert">Alert</th><th class="sh-acts">Actions</th>
       </tr></thead>
       <tbody>
-        ${rows.map((r) => {
+        ${shown.map((r) => {
           const editing = ui.sheet.editId === r.id;
           const d = editing ? ui.sheet.draft : r;
-          return `<tr>
+          const expanded = editing || ui.sheet.open.includes(r.id);
+          const empty = (v) => (v === "" || v == null ? " sh-empty" : "");
+          return `<tr data-rowid="${r.id}" class="${expanded ? "sh-open" : ""}${editing ? " sh-editing" : ""}">
             <td data-label="Company" class="sh-company">${editing ? `<input data-shd="company" value="${esc(d.company)}" aria-label="Company name">` : `<div class="sh-company" title="${esc(r.company)}"><b>${esc(r.company)}</b></div>`}</td>
             <td data-label="Role" class="sh-role">${editing ? `<input data-shd="role" value="${esc(d.role)}" aria-label="Role">` : `<div class="sh-role sh-clamp" title="${esc(r.role)}">${esc(r.role)}</div>`}</td>
-            <td data-label="JD / Summary" class="sh-sm">${editing ? `<input data-shd="jdSummary" value="${esc(d.jdSummary)}" aria-label="JD link or summary">` : (/^https?:\/\//i.test(r.jdSummary) ? `<a href="${esc(r.jdSummary)}" target="_blank" rel="noopener">JD link ↗</a>` : `<div class="small muted sh-sm sh-clamp" title="${esc(r.jdSummary || "")}">${esc(r.jdSummary || "—")}</div>`)}</td>
-            <td data-label="Applied" class="sh-nowrap">${editing ? `<input type="date" data-shd="dateApplied" value="${esc(d.dateApplied)}" aria-label="Date applied">` : `<span class="small">${esc(r.dateApplied || "—")}</span>`}</td>
+            <td data-label="JD / Summary" class="sh-sm sh-extra${empty(r.jdSummary)}">${editing ? `<input data-shd="jdSummary" value="${esc(d.jdSummary)}" aria-label="JD link or summary">` : (/^https?:\/\//i.test(r.jdSummary) ? `<a href="${esc(r.jdSummary)}" target="_blank" rel="noopener">JD link ↗</a>` : `<div class="small muted sh-sm sh-clamp" title="${esc(r.jdSummary || "")}">${esc(r.jdSummary || "—")}</div>`)}</td>
+            <td data-label="Applied" class="sh-nowrap${empty(r.dateApplied)}">${editing ? `<input type="date" data-shd="dateApplied" value="${esc(d.dateApplied)}" aria-label="Date applied">` : `<span class="small">${esc(r.dateApplied || "—")}</span>`}</td>
             <td data-label="Status"><select data-shstatus="${r.id}" aria-label="Status for ${esc(r.company)}">${["applied", "interview", "offer", "rejected", "pending", "reviewed", "skipped"].map((s) => `<option value="${s}" ${r.statusLower === s ? "selected" : ""}>${s[0].toUpperCase() + s.slice(1)}</option>`).join("")}</select></td>
-            <td data-label="Referral"><select data-shref="${r.id}" aria-label="Referral for ${esc(r.company)}"><option value="No" ${r.referral !== "Yes" ? "selected" : ""}>No</option><option value="Yes" ${r.referral === "Yes" ? "selected" : ""}>Yes</option></select></td>
-            <td data-label="Referrer" class="sh-sm">${editing ? `<input data-shd="referrer" value="${esc(d.referrer)}" aria-label="Referrer name and contact">` : `<div class="small sh-sm sh-clamp" title="${esc(r.referrer || "")}">${esc(r.referrer || "—")}</div>`}</td>
-            <td data-label="Location" class="sh-sm">${editing ? `<input data-shd="locationMode" value="${esc(d.locationMode)}" aria-label="Location or mode">` : `<div class="small sh-sm sh-clamp" title="${esc(r.locationMode || "")}">${esc(r.locationMode || "—")}</div>`}</td>
-            <td data-label="CTC" class="sh-sm">${editing ? `<input data-shd="compensation" value="${esc(d.compensation)}" aria-label="Compensation">` : `<div class="small sh-sm sh-clamp" title="${esc(r.compensation || "")}">${esc(r.compensation || "—")}</div>`}</td>
-            <td data-label="Next Step" class="sh-sm">${editing ? `<input data-shd="nextStepDate" value="${esc(d.nextStepDate)}" aria-label="Next step date">` : `<div class="small sh-sm sh-clamp" title="${esc(r.nextStepDate || "")}">${esc(r.nextStepDate || "—")}</div>`}</td>
-            <td data-label="URL" class="sh-url">${editing ? `<input data-shd="url" value="${esc(d.url)}" aria-label="Application URL">` : (r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">Apply ↗</a>` : `<span class="small muted">—</span>`)}</td>
-            <td data-label="Notes" class="sh-cap">${editing ? `<input data-shd="notes" value="${esc(d.notes)}" aria-label="Notes">` : `<div class="small muted sh-cap sh-clamp" title="${esc(r.notes || "")}">${esc(r.notes || "—")}</div>`}</td>
-            <td data-label="Follow-up" class="sh-center"><input type="checkbox" data-shdone="${r.id}" ${r.followUpDone ? "checked" : ""} aria-label="Follow-up done for ${esc(r.company)}"></td>
-            <td data-label="Days" class="sh-nowrap">${r.daysSince === "" ? "—" : `${r.daysSince}d`}</td>
-            <td data-label="Alert" class="sh-alert"><span class="tag ${r.followUpDue ? "stopping" : r.followUpDone ? "ok" : STATUS_TONE(r.statusLower)}" title="${esc(r.actionAlert || "")}">${esc(r.actionAlert || "—")}</span></td>
-            <td data-label="Actions" class="acts sh-acts">${editing ? `<button class="btn sm primary" data-shsave="${r.id}">Save</button> <button class="btn sm" data-shcancel="1">Cancel</button>` : `<button class="btn sm" data-shedit="${r.id}">${ic("edit")}Edit</button>`}</td>
+            <td data-label="Referral" class="sh-extra"><select data-shref="${r.id}" aria-label="Referral for ${esc(r.company)}"><option value="No" ${r.referral !== "Yes" ? "selected" : ""}>No</option><option value="Yes" ${r.referral === "Yes" ? "selected" : ""}>Yes</option></select></td>
+            <td data-label="Referrer" class="sh-sm sh-extra${empty(r.referrer)}">${editing ? `<input data-shd="referrer" value="${esc(d.referrer)}" aria-label="Referrer name and contact">` : `<div class="small sh-sm sh-clamp" title="${esc(r.referrer || "")}">${esc(r.referrer || "—")}</div>`}</td>
+            <td data-label="Location" class="sh-sm sh-extra${empty(r.locationMode)}">${editing ? `<input data-shd="locationMode" value="${esc(d.locationMode)}" aria-label="Location or mode">` : `<div class="small sh-sm sh-clamp" title="${esc(r.locationMode || "")}">${esc(r.locationMode || "—")}</div>`}</td>
+            <td data-label="CTC" class="sh-sm sh-extra${empty(r.compensation)}">${editing ? `<input data-shd="compensation" value="${esc(d.compensation)}" aria-label="Compensation">` : `<div class="small sh-sm sh-clamp" title="${esc(r.compensation || "")}">${esc(r.compensation || "—")}</div>`}</td>
+            <td data-label="Next Step" class="sh-sm sh-extra${empty(r.nextStepDate)}">${editing ? `<input ${!r.nextStepDate || isIsoDate(r.nextStepDate) ? `type="date"` : ""} data-shd="nextStepDate" value="${esc(d.nextStepDate)}" aria-label="Next step date">` : `<div class="small sh-sm sh-clamp" title="${esc(r.nextStepDate || "")}">${esc(r.nextStepDate || "—")}</div>`}</td>
+            <td data-label="URL" class="sh-url sh-extra${empty(r.url)}">${editing ? `<input data-shd="url" value="${esc(d.url)}" aria-label="Application URL">` : (r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">Apply ↗</a>` : `<span class="small muted">—</span>`)}</td>
+            <td data-label="Notes" class="sh-cap sh-extra${empty(r.notes)}">${editing ? `<input data-shd="notes" value="${esc(d.notes)}" aria-label="Notes">` : `<div class="small muted sh-cap sh-clamp" title="${esc(r.notes || "")}">${esc(r.notes || "—")}</div>`}</td>
+            <td data-label="Follow-up" class="sh-center sh-extra"><input type="checkbox" data-shdone="${r.id}" ${r.followUpDone ? "checked" : ""} aria-label="Follow-up done for ${esc(r.company)}"></td>
+            <td data-label="Days" class="sh-nowrap sh-extra${empty(r.daysSince)}">${r.daysSince === "" ? "—" : `${r.daysSince}d`}</td>
+            <td data-label="Alert" class="sh-alert${empty(r.actionAlert)}"><span class="tag ${r.followUpDue ? "stopping" : r.followUpDone ? "ok" : STATUS_TONE(r.statusLower)}" title="${esc(r.actionAlert || "")}">${esc(r.actionAlert || "—")}</span></td>
+            <td data-label="Actions" class="acts sh-acts">${editing ? `<button class="btn sm primary" data-shsave="${r.id}">Save</button> <button class="btn sm" data-shcancel="${r.id}">Cancel</button>` : `<button class="btn sm" data-shedit="${r.id}" aria-label="Edit ${jobName(r.company, r.role)}">${ic("edit")}Edit</button> <button type="button" class="btn sm sh-more" data-shopen="${r.id}" aria-expanded="${expanded}">${expanded ? "Less" : "Details"}</button>`}</td>
           </tr>`;
         }).join("")}
       </tbody>
-    </table></div>` : allRows.length ? `<div class="empty"><div class="ic">${ic("search")}</div><h3>No rows match that filter</h3>Try clearing the search box or switching status filter.</div>` : `<div class="empty"><div class="ic">${ic("sheet")}</div><h3>No rows in Sheet Tracker yet</h3>${cfg.sheetUrl ? "Click <b>Sync from Google Sheet</b> above or mark any job as applied." : "Add your Google Sheet URL in <b>Google Sheet Sync</b> or mark any job as applied."}</div>`}
+    </table></div>
+      ${rows.length > shown.length ? `<div class="row" style="justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px"><span class="small muted">Showing ${fmt(shown.length)} of ${fmt(rows.length)} rows</span><button type="button" class="btn sm" data-shmore="1">Show ${Math.min(20, rows.length - shown.length)} more</button></div>` : ""}` : allRows.length ? `<div class="empty"><div class="ic">${ic("search")}</div><h3>No rows match that filter</h3>Try clearing the search box or switching status filter.</div>` : `<div class="empty"><div class="ic">${ic("sheet")}</div><h3>No rows in Sheet Tracker yet</h3>${cfg.sheetUrl ? "Click <b>Sync from Google Sheet</b> above or mark any job as applied." : "Add your Google Sheet URL in <b>Sheet settings</b> or mark any job as applied."}</div>`}
   </div>`;
 }
 function renderApps() {
@@ -2501,18 +2639,18 @@ function renderApps() {
   const sqliteCount = (TRACKING?.applications || []).length;
   const tabs = [
     ["all", `All trackers`],
-    ["sqlite", `My Applications (SQLite)${sqliteCount ? ` · ${sqliteCount}` : ""}`],
+    ["sqlite", `My Applications${sqliteCount ? ` · ${sqliteCount}` : ""}`],
     ["tools", `Tool Trackers · ${all.length}`],
   ];
   return `
-  <div class="topbar"><div><h1>Applications</h1><p class="lead">Track applications in SQLite with per-job resume versions and cover letters, alongside the trackers from <b>career-ops</b> and <b>ai-job-search</b>.</p></div></div>
+  <div class="topbar"><div><h1>Applications</h1><p class="lead">Track applications with per-job resume versions and cover letters, alongside the trackers from <b>career-ops</b> and <b>ai-job-search</b>.</p></div></div>
   <div class="subtabs" role="tablist" aria-label="Applications view">
     ${tabs.map(([id, label]) => `<button type="button" role="tab" id="apps-tab-${id}" aria-controls="apps-panel" tabindex="${tab === id ? "0" : "-1"}" aria-selected="${tab === id}" class="${tab === id ? "on" : ""}" data-apps-tab="${id}">${label}</button>`).join("")}
   </div>
   <div role="tabpanel" id="apps-panel" aria-labelledby="apps-tab-${tab}">
   ${showSqlite ? renderTrackingCard() : ""}
   ${showTools ? `<section style="${showSqlite ? "margin-top:20px" : ""}">
-    <div class="section-title" style="margin-top:0"><h2>Tool trackers (career-ops &amp; ai-job-search)</h2><span class="small muted">${fmt(all.length)} reviewed in tool trackers · SQLite total: ${fmt(appliedTotal())} · <button type="button" class="btn sm ghost" data-apps-tab="sqlite" style="padding:2px 6px">See My Applications (SQLite) above</button></span></div>
+    <div class="section-title" style="margin-top:0"><h2>Tool trackers (career-ops &amp; ai-job-search)</h2><span class="small muted">${fmt(all.length)} reviewed in tool trackers · SQLite total: ${fmt(appliedTotal())} · <button type="button" class="btn sm ghost" data-apps-tab="sqlite" style="padding:2px 6px">See My Applications above</button></span></div>
     <div class="grid g4">
       ${stat("send", "Applied (tool trackers)", fmt(applied.length), applied.length ? `latest ${ago(applied[0].date)}` : "none yet")}
       ${stat("chat", "Interviewing", fmt(count(/interview|responded/i)), "tool trackers · replies & interviews")}
@@ -2520,15 +2658,15 @@ function renderApps() {
       ${stat("x", "Rejected", fmt(count(/reject/i)), "tool trackers")}
     </div>
     <section class="card">
-      <div class="toolbar"><div class="seg" role="group" aria-label="Filter tool tracker rows">${[["applied", `Applied (${applied.length})`], ["all", `All reviewed (${all.length})`]].map(([k, l]) => `<button type="button" aria-pressed="${ui.appsShow === k}" data-appsshow="${k}" class="${ui.appsShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
+      <div class="toolbar" data-results="${rows.length} tool tracker rows shown"><div class="seg" role="group" aria-label="Filter tool tracker rows">${[["applied", `Applied (${applied.length})`], ["all", `All reviewed (${all.length})`]].map(([k, l]) => `<button type="button" aria-pressed="${ui.appsShow === k}" data-appsshow="${k}" class="${ui.appsShow === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
       ${rows.length ? `<div class="table-wrap" style="max-height:none"><table><thead><tr><th>Date</th><th>Company</th><th>Role</th><th>Score</th><th>Status</th><th class="col-loc">From</th><th>Actions</th></tr></thead><tbody>
         ${rows.map((r) => `<tr>
-          <td class="small muted cell-nowrap">${esc(r.date || "—")}</td>
+          <td data-label="Date" class="small muted cell-nowrap">${esc(r.date || "—")}</td>
           <td class="company">${esc(r.company)}</td>
           <td>${esc(r.role)}${r.notes ? `<div class="small muted" style="margin-top:3px;max-width:min(520px,100%);overflow-wrap:anywhere" title="${esc(r.notes)}">${esc(r.notes.length > 150 ? r.notes.slice(0, 150) + "…" : r.notes)}</div>` : ""}</td>
-          <td class="cell-nowrap">${r.score && r.score !== "N/A" ? `<b>${esc(r.score)}</b>` : `<span class="muted">—</span>`}</td>
-          <td><span class="tag ${STATUS_TONE(r.status || "")}">${esc(capWord(r.status) || "—")}</span></td>
-          <td class="col-loc small muted">${r.source === "ops" ? "career-ops" : "ai-job-search"}</td>
+          <td data-label="Score" class="cell-nowrap">${r.score && r.score !== "N/A" ? `<b>${esc(r.score)}</b>` : `<span class="muted">—</span>`}</td>
+          <td data-label="Status"><span class="tag ${STATUS_TONE(r.status || "")}">${esc(capWord(r.status) || "—")}</span></td>
+          <td data-label="From" class="col-loc small muted">${r.source === "ops" ? "career-ops" : "ai-job-search"}</td>
           <td class="acts">${r.report ? `<button class="btn sm" data-report="${esc(r.report)}" data-title="${esc(r.company + " · " + r.role)}">${ic("file")}<span class="bl">Report</span></button>` : ""}</td>
         </tr>`).join("")}</tbody></table></div>`
         : `<div class="empty"><div class="ic">${ic("send")}</div><h3>${ui.appsShow === "applied" ? "No applications yet" : "Nothing reviewed yet"}</h3>${ui.appsShow === "applied" ? `When you submit a form and tell ${agentName()} “I submitted it”, the job shows up here.` : "Use “Review” on a job to get started."}</div>`}
@@ -2619,7 +2757,7 @@ function renderUsage() {
     ${stat("spark", "Most expensive task", tasks[0] ? esc(tasks[0][0].split(" (")[0]) : "—", tasks[0] && total > 0 ? `${Math.round(tasks[0][1].cost / total * 100)}% of known cost` : "")}
   </div>
   ${total > 0 ? `<div class="grid g2" style="margin-top:16px">
-    <div class="card"><div class="card-head"><h2>Cost by task</h2></div><p class="sub">Runs and average cost per task (sessions with known cost)</p>
+    <div class="card${hasTokenBreakdown ? "" : " span2"}"><div class="card-head"><h2>Cost by task</h2></div><p class="sub">Runs and average cost per task (sessions with known cost)</p>
       ${hbars(tasks.map(([k, v], i) => ({ label: k, value: Math.round(v.cost * 100) / 100, display: `${money(v.cost)} · ${Math.round(v.cost / total * 100)}%`, color: shade[Math.min(i, 4)], tip: `${k}\n${v.runs} run(s) · avg ${money(v.cost / v.runs)} · avg ${Math.round(v.steps / v.runs)} steps` })))}</div>
     ${hasTokenBreakdown ? `<div class="card"><div class="card-head"><h2>Where it goes</h2></div><p class="sub">The same three costs make up every task</p>
       ${meter([{ label: "Re-reading the conversation", value: Math.round(kinds.cr * 100) / 100, color: "var(--s1)" }, { label: "New context (files, pages, tools)", value: Math.round(kinds.cw * 100) / 100, color: "var(--s2)" }, { label: "Model writing", value: Math.round(kinds.out * 100) / 100, color: "var(--s3)" }]).replace(/· <b>([\d.]+)<\/b>/g, (m, v) => `· <b>$${v}</b>`)
@@ -2627,12 +2765,12 @@ function renderUsage() {
   </div>` : S.length > 0 ? `<section>${insight(`Cost is known for <b>0 of ${S.length}</b> recorded sessions. Cost charts appear automatically once sessions report token or cost data.`)}</section>` : ""}
   <div class="section-title"><h2>Recent sessions</h2><span class="small muted">Dashboard runs open in the side panel</span></div>
   <div class="card"><div class="table-wrap" style="max-height:none"><table><thead><tr><th>When</th><th>Task</th><th class="col-loc">From</th><th class="col-date">Model</th><th>Steps</th><th>Est. cost</th></tr></thead><tbody>
-    ${S.slice(0, 60).map((x) => `<tr ${x.runId ? `data-open="${esc(x.runId)}" role="button" tabindex="0" style="cursor:pointer"` : ""}>
-      <td class="small muted cell-nowrap">${x.startedAt ? ago(x.startedAt) : "—"}</td>
-      <td><b>${esc(x.task)}</b>${x.label ? `<div class="small muted">${esc(x.label)}</div>` : ""}</td>
-      <td class="col-loc"><span class="tag ${x.source === "dashboard" ? "running" : "stopped"}">${x.source === "dashboard" ? "Dashboard" : "Terminal"}</span></td>
-      <td class="col-date small muted">${esc((x.model || "").replace("claude-", "").replace(/-(\d)-(\d)/, " $1.$2"))}</td>
-      <td>${Number(x.steps) || 0}</td><td><b>${costLabel(x)}</b></td></tr>`).join("")}
+    ${S.slice(0, 60).map((x) => `<tr ${x.runId ? `data-open="${esc(x.runId)}" style="cursor:pointer"` : ""}>
+      <td data-label="When" class="small muted cell-nowrap">${x.startedAt ? ago(x.startedAt) : "—"}</td>
+      <td><b>${esc(x.task)}</b>${x.label ? `<div class="small muted">${esc(x.label)}</div>` : ""}${x.runId ? `<div><button type="button" class="btn sm ghost open-run" data-open="${esc(x.runId)}" aria-label="Open run: ${esc(x.task)}">Open run</button></div>` : ""}</td>
+      <td data-label="From" class="col-loc"><span class="tag ${x.source === "dashboard" ? "running" : "stopped"}">${x.source === "dashboard" ? "Dashboard" : "Terminal"}</span></td>
+      <td data-label="Model" class="col-date small muted">${esc((x.model || "").replace("claude-", "").replace(/-(\d)-(\d)/, " $1.$2"))}</td>
+      <td data-label="Steps">${Number(x.steps) || 0}</td><td data-label="Est. cost"><b>${costLabel(x)}</b></td></tr>`).join("")}
   </tbody></table></div></div>`;
 }
 
@@ -2865,27 +3003,31 @@ function renderFirecrawlCard() {
     <div class="card" style="margin-bottom:16px">
       <div class="card-head"><h2>Firecrawl Setup</h2>${statusTag}</div>
       <p class="sub">Optional JS-heavy fallback. <b>Local v2</b> uses a self-hosted <code>firecrawl-local</code> at <code>/v2/scrape</code> (saving Local v2 or Auto starts it automatically when it is installed); <b>Cloud</b> uses <code>api.firecrawl.dev</code>; <b>Auto</b> tries Local first and falls back to Cloud when a key is set. Direct fetch and <code>agent-browser</code> work without Firecrawl.</p>
-      <div class="pf-grid">
+      <div class="pf-grid fc-grid">
         <label class="field">Mode
           <select id="fcMode" data-fc="fcMode">
             ${[["local", "Local v2"], ["cloud", "Cloud"], ["auto", "Auto: Local → Cloud fallback"], ["none", "Not configured"]]
               .map(([v, t]) => `<option value="${v}" ${mode === v ? "selected" : ""}>${t}</option>`).join("")}
           </select>
         </label>
-        <label class="field">FIRECRAWL_LOCAL_URL <span class="help" style="display:inline">(local v2 origin)</span>
+        <label class="field">Local server address
           <input id="fcLocalUrl" type="url" autocomplete="off" value="${esc(ui.fcLocalUrl ?? fc.localUrl ?? "http://localhost:3002")}" placeholder="http://localhost:3002" data-fc="fcLocalUrl">
+          <span class="help"><code>FIRECRAWL_LOCAL_URL</code> (local v2 origin)</span>
         </label>
-        <label class="field">FIRECRAWL_API_KEY
+        <label class="field">API key
           <input id="fcApiKey" type="password" autocomplete="off" value="${esc(ui.fcApiKey)}" placeholder="${fc.hasApiKey ? `Saved (${esc(fc.maskedKey)}) — enter to replace` : "fc-... (required for cloud, optional for auto)"}" data-fc="fcApiKey">
+          <span class="help"><code>FIRECRAWL_API_KEY</code></span>
         </label>
-        <label class="field">FIRECRAWL_URL <span class="help" style="display:inline">(cloud)</span>
+        <label class="field">Cloud address
           <input id="fcUrl" type="url" autocomplete="off" value="${esc(ui.fcUrl ?? fc.url ?? "https://api.firecrawl.dev")}" placeholder="https://api.firecrawl.dev" data-fc="fcUrl">
+          <span class="help"><code>FIRECRAWL_URL</code> (cloud)</span>
         </label>
-        <label class="field">FIRECRAWL_CLOUD <span class="help" style="display:inline">(cloud usage policy)</span>
+        <label class="field">Cloud usage policy
           <select id="fcCloud" data-fc="fcCloud">
             ${[["auto", "auto — local first, cloud on fallback/miss"], ["search", "search — cloud only for search"], ["off", "off — never call cloud"]]
               .map(([v, t]) => `<option value="${v}" ${(ui.fcCloud || fc.firecrawlCloud || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}
           </select>
+          <span class="help"><code>FIRECRAWL_CLOUD</code></span>
         </label>
       </div>
       <div class="pf-actions">
@@ -3139,7 +3281,7 @@ function renderExtensionsCard() {
               <td>${esc(m.type || "—")}</td>
               <td><span class="tag ${on ? "ok" : "stopped"}">${esc(m.status || (on ? "enabled" : "disabled"))}</span></td>
               <td><code class="small">${esc(m.target || "—")}</code></td>
-              <td class="acts"><button class="btn sm" data-mcptoggle="${esc(m.name)}" data-enable="${on ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : on ? "Disable" : "Enable"}</button></td>
+              <td class="acts"><button class="btn sm" data-mcptoggle="${esc(m.name)}" data-enable="${on ? "0" : "1"}" aria-label="${on ? "Disable" : "Enable"} ${esc(m.name)}" ${busy ? "disabled" : ""}>${busy ? "…" : on ? "Disable" : "Enable"}</button></td>
             </tr>`;
           }).join("")}
         </tbody></table></div>` : `<p class="small muted">No MCP servers found.</p>`}
@@ -3151,7 +3293,7 @@ function renderExtensionsCard() {
             const busy = toolsToggling === `plugin-toggle:${p.name}`;
             return `<div class="chip-row">
               <span class="tag ${p.enabled ? "ok" : "stopped"}">${esc(p.name)}${p.version ? ` v${esc(p.version)}` : ""}</span>
-              <button class="btn sm" data-plugintoggle="${esc(p.name)}" data-enable="${p.enabled ? "0" : "1"}" ${busy ? "disabled" : ""}>${busy ? "…" : p.enabled ? "Disable" : "Enable"}</button>
+              <button class="btn sm" data-plugintoggle="${esc(p.name)}" data-enable="${p.enabled ? "0" : "1"}" aria-label="${p.enabled ? "Disable" : "Enable"} ${esc(p.name)}" ${busy ? "disabled" : ""}>${busy ? "…" : p.enabled ? "Disable" : "Enable"}</button>
             </div>`;
           }).join("")}
         </div>` : `<p class="small muted">No <code>agy</code> plugins found.</p>`}
@@ -3164,7 +3306,7 @@ function renderExtensionsCard() {
             const busy = toolsToggling === `skill-toggle:${s.name}`;
             return `<div class="chip-row">
               <span class="tag ${s.enabled ? "ok" : "stopped"}">${esc(s.name)}</span>
-              <button class="btn sm" data-skilltoggle="${esc(s.name)}" data-enable="${s.enabled ? 0 : 1}" ${busy ? "disabled" : ""}>${busy ? "…" : s.enabled ? "Disable" : "Enable"}</button>
+              <button class="btn sm" data-skilltoggle="${esc(s.name)}" data-enable="${s.enabled ? 0 : 1}" aria-label="${s.enabled ? "Disable" : "Enable"} ${esc(s.name)}" ${busy ? "disabled" : ""}>${busy ? "…" : s.enabled ? "Disable" : "Enable"}</button>
             </div>`;
           }).join("") : `<span class="small muted">No workspace skills found.</span>`}
         </div>
@@ -3225,7 +3367,7 @@ function renderProviders() {
         ${jobs.length ? `<div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Role / Link</th><th class="acts-sticky" style="text-align:right">Actions</th></tr></thead><tbody>
           ${visibleJobs.map((j) => `<tr>
             <td><a href="${esc(j.url)}" target="_blank" rel="noopener">${esc(j.title)}</a><div class="small muted">${[j.company, j.location, j.postedAt, j.url].filter(Boolean).map(esc).join(" · ")}</div></td>
-            <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm primary" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-pvcompany="${esc(j.company || "")}" data-pvloc="${esc(j.location || "")}" data-pvposted="${esc(j.postedAt || "")}" data-pvjd="${esc((j.description || "").slice(0, 500))}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button><button type="button" class="btn sm ai" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}">${ic("spark")}Review</button>${rowMenu(j.company || j.title, [`<button type="button" class="btn sm" data-quick="ops-fill-form" data-url="${esc(j.url)}">${ic("form")}Fill form</button>`, askJobBtn(j.url, j.company || "", j.title, j.location || "", false), manualApplyBtn(j.url, j.company || "", j.title, "scraper-manual", j.location || "", false)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(j.url)}" data-company="${esc(j.company || "")}" data-role="${esc(j.title)}">${ic("zap")}Auto-apply (submits)</button>`)}</div></td>
+            <td class="acts acts-sticky"><div class="acts-group"><button type="button" class="btn sm" data-pvqueue="${esc(j.url)}" data-pvtitle="${esc(j.title)}" data-pvcompany="${esc(j.company || "")}" data-pvloc="${esc(j.location || "")}" data-pvposted="${esc(j.postedAt || "")}" data-pvjd="${esc((j.description || "").slice(0, 500))}" data-tip="Add to career-ops pending pipeline">${ic("plus")}Queue</button><button type="button" class="btn sm ai-text" data-quick="ops-eval-url-ai" data-url="${esc(j.url)}" data-company="${esc(j.company || "")}" data-role="${esc(j.title)}" aria-label="Review ${jobName(j.company, j.title)}">${ic("spark")}Review</button>${rowMenu(j.company || j.title, [`<button type="button" class="btn sm" data-quick="ops-fill-form" data-url="${esc(j.url)}" data-company="${esc(j.company || "")}" data-role="${esc(j.title)}" aria-label="Fill form: ${jobName(j.company, j.title)}">${ic("form")}Fill form</button>`, askJobBtn(j.url, j.company || "", j.title, j.location || "", false), manualApplyBtn(j.url, j.company || "", j.title, "scraper-manual", j.location || "", false)], `<button type="button" class="btn sm auto-item" data-quick="ops-auto-apply" data-url="${esc(j.url)}" data-company="${esc(j.company || "")}" data-role="${esc(j.title)}" aria-label="Auto-apply (submits): ${jobName(j.company, j.title)}">${ic("zap")}Auto-apply (submits)</button>`)}</div></td>
           </tr>`).join("")}
         </tbody></table></div>
         ${jobs.length > 50 ? `<div class="row" style="justify-content:space-between;align-items:center;margin-top:8px"><span class="small muted">Showing ${visibleJobs.length} of ${jobs.length} scraped job(s).</span><button class="btn sm" data-scrapeall="1">${ui.scrapeAll ? "Show first 50" : `Show all ${jobs.length}`}</button></div>` : ""}` : ""}
@@ -3242,11 +3384,11 @@ function renderProviders() {
       <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Type</th><th>Status</th><th style="text-align:right">Actions</th></tr></thead><tbody>
         ${PROVIDERS.map((p) => `<tr>
           <td><b>${esc(p.name)}</b><div class="small muted pv-url"><a href="${esc(p.url)}" target="_blank" rel="noopener" title="${esc(p.url)}">${esc(p.url)}</a></div></td>
-          <td>${esc(p.category || "Custom")}</td>
-          <td><span class="tag ${p.enabled ? "ok" : "stopped"}">${p.enabled ? "Enabled" : "Disabled"}</span></td>
+          <td data-label="Type">${esc(p.category || "Custom")}</td>
+          <td data-label="Status"><span class="tag ${p.enabled ? "ok" : "stopped"}">${p.enabled ? "Enabled" : "Disabled"}</span></td>
           <td class="acts"><div class="acts-group">
-            <button type="button" class="btn sm primary" data-pvscrape="${esc(p.url)}">${ic("search")}Scrape</button>
-            <button type="button" class="btn sm" data-pvtoggle="${esc(p.id)}">${p.enabled ? "Disable" : "Enable"}</button>
+            <button type="button" class="btn sm" data-pvscrape="${esc(p.url)}" aria-label="Scrape ${esc(p.name)}">${ic("search")}Scrape</button>
+            <button type="button" class="btn sm" data-pvtoggle="${esc(p.id)}" aria-label="${p.enabled ? "Disable" : "Enable"} ${esc(p.name)}">${p.enabled ? "Disable" : "Enable"}</button>
             <button type="button" class="btn sm danger icon-btn" data-pvdel="${esc(p.id)}" aria-label="Delete ${esc(p.name)}" title="Delete ${esc(p.name)}">${ic("trash")}</button>
           </div></td>
         </tr>`).join("")}
@@ -3289,7 +3431,7 @@ function renderActivity() {
   <div class="topbar"><div><h1>Activity</h1><p class="lead">Everything started from this dashboard, plus anything running from your terminals.</p></div></div>
   <div class="card">
     <div class="card-head"><h2>Started from this dashboard</h2><span class="small muted">Select a run to view its log</span></div>
-    <div class="toolbar" style="margin-top:8px"><div class="pill-row" role="group" aria-label="Filter runs by status">${filters.map(([k, l]) => `<button type="button" class="pill-btn ${(ui.actStatus || "all") === k ? "on" : ""}" aria-pressed="${(ui.actStatus || "all") === k}" data-actfilter="${k}">${l}</button>`).join("")}</div></div>
+    <div class="toolbar" data-results="${filtered.length} runs shown" style="margin-top:8px"><div class="pill-row" role="group" aria-label="Filter runs by status">${filters.map(([k, l]) => `<button type="button" class="pill-btn ${(ui.actStatus || "all") === k ? "on" : ""}" aria-pressed="${(ui.actStatus || "all") === k}" data-actfilter="${k}">${l}</button>`).join("")}</div></div>
     ${grouped.length ? grouped.map((g) => `<div class="fact-group-label">${esc(g.label)}</div>${g.items.map((j) => {
       const target = resolveJobLabel(j.input);
       return `<div class="run-item" data-open="${j.id}" role="button" tabindex="0"><span class="ic">${ic(j.kind !== "cmd" && j.kind ? "spark" : ACTIONS.find((a) => a.id === j.actionId)?.icon || "term")}</span>
@@ -3323,45 +3465,58 @@ const PAGE_TITLES = {
   activity: "Activity",
   usage: "AI usage",
 };
-const FOCUS_DATA_ATTRS = [
-  "data-where", "data-fresh", "data-aioshow", "data-appsshow", "data-shfilter",
-  "data-trackfilter", "data-settingstab", "data-profile-tab", "data-apps-tab",
-  "data-pftype", "data-pfview", "data-skillcat", "data-pickskill", "data-gap",
-  "data-opsmore", "data-trackmore", "data-slall", "data-scrapeall", "data-retry",
-  "data-pvtoggle", "data-mcptoggle", "data-plugintoggle", "data-skilltoggle",
-  "data-actfilter", "data-run", "data-quick",
-];
-function captureFocusTarget() {
-  const el = document.activeElement;
+// Filtering and searching say how many results are left; the region lives outside #main so rebuilds do not replace it.
+let announceWanted = null, announceTimer = null; // which [data-results] block in #main to read out
+function announceResults() {
+  const src = announceWanted !== null && document.querySelectorAll("#main [data-results]")[announceWanted];
+  if (!src) return;
+  announceWanted = null;
+  const out = $("#resultStatus"), text = src.dataset.results;
+  clearTimeout(announceTimer);
+  out.textContent = "";
+  announceTimer = setTimeout(() => { out.textContent = text; }, 100);
+}
+document.addEventListener("click", (e) => {
+  const box = e.target.closest("[data-shfilter],[data-trackfilter],[data-where],[data-fresh],[data-appsshow],[data-aioshow],[data-actfilter]")?.closest("[data-results]");
+  if (box) announceWanted = [...document.querySelectorAll("#main [data-results]")].indexOf(box); }, true);
+// Background and in-view rebuilds replace #main, so focus is remembered by what an element is, not by node.
+function focusKey(el) {
+  const row = el.closest("tr,.run-item,.tool,.sk-row,.sl-row,.hbar,li");
+  const rowKey = row ? row.dataset.rowid || row.dataset.open || row.querySelector("a[href]")?.getAttribute("href") || row.querySelector(".lbl,b")?.textContent || "" : "";
+  const data = Object.keys(el.dataset).filter((k) => k !== "tip" && k !== "dur").sort().map((k) => `${k}=${el.dataset[k]}`).join("&");
+  const own = [el.getAttribute("href") || "", data, data || el.getAttribute("role") === "img" ? "" : el.getAttribute("aria-label") || "", rowKey];
+  const fallback = own.some(Boolean) ? "" : (el.dataset.tip || el.textContent || "").split(":")[0].trim().slice(0, 60);
+  return [el.tagName, ...own, fallback].join("|");
+}
+function focusToken(el) {
   const main = $("#main");
-  if (!el || el === document.body || !main || !main.contains(el)) return null;
-  if (el.id) {
-    return { id: el.id, caret: el.selectionStart, caretEnd: el.selectionEnd };
-  }
-  for (const attr of FOCUS_DATA_ATTRS) {
-    const val = el.getAttribute?.(attr);
-    if (val !== null && val !== undefined) {
-      return { attr, val, url: el.getAttribute("data-url") };
-    }
-  }
-  return null;
+  if (!el || el === document.body || !main || !main.contains(el) || el === main) return null;
+  const key = focusKey(el);
+  const d = el.dataset;
+  return {
+    page, id: el.id, key, caret: el.selectionStart, caretEnd: el.selectionEnd,
+    nth: [...main.querySelectorAll(el.tagName)].filter((x) => focusKey(x) === key).indexOf(el),
+    // Controls that are replaced by a different one after use.
+    alias: d.shedit ? '#main [data-shd="company"]' : d.shsave || d.shcancel ? `#main [data-shedit="${CSS.escape(d.shsave || d.shcancel)}"]` : "",
+  };
 }
+const captureFocusTarget = () => focusToken(document.activeElement);
+// True once focus has landed. Only the same control (or its stated replacement) qualifies: guessing a neighbour could hand Enter to another job's button.
 function restoreFocusTarget(tok) {
-  if (!tok) return;
-  let el = null;
-  if (tok.id) {
-    el = document.getElementById(tok.id);
-  } else if (tok.attr) {
-    const sel = `#main [${tok.attr}="${CSS.escape(tok.val)}"]` + (tok.url ? `[data-url="${CSS.escape(tok.url)}"]` : "");
-    el = document.querySelector(sel);
+  if (!tok) return false;
+  const main = $("#main");
+  const el = (tok.id && document.getElementById(tok.id))
+    || [...main.querySelectorAll(tok.key.split("|")[0])].filter((x) => focusKey(x) === tok.key)[tok.nth]
+    || (tok.alias && document.querySelector(tok.alias));
+  if (!el) return false;
+  el.focus({ preventScroll: true });
+  if (tok.caret != null && el.setSelectionRange) {
+    try { el.setSelectionRange(tok.caret, tok.caretEnd ?? tok.caret); } catch {}
   }
-  if (el && typeof el.focus === "function") {
-    el.focus({ preventScroll: true });
-    if (tok.id && tok.caret != null) {
-      try { el.setSelectionRange(tok.caret, tok.caretEnd ?? tok.caret); } catch {}
-    }
-  }
+  return document.activeElement === el;
 }
+// pendingFocus: a target that was not on screen yet (loading state). focusWanted: a selector to move to once it exists.
+let pendingFocus = null, focusWanted = "", dlgReturn = null, drawerReturnTok = null;
 function updateDocTitle() {
   const name = PAGE_TITLES[page] || "Overview";
   document.title = `${name} · Job Search Control`;
@@ -3371,28 +3526,70 @@ function render(force = false) {
   updateDocTitle();
   renderNav();
   // Re-render only when data changed; update running elapsed timers in place without rebuilding #main.
-  const sig = JSON.stringify([page, STATE.repos, STATE.tracking, STATE.opsShortlist?.createdAt, STATE.opsShortlist?.items?.length, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, ui]);
+  const sig = JSON.stringify([page, STATE.repos, STATE.tracking, STATE.opsShortlist?.createdAt, STATE.opsShortlist?.items?.length, STATE.jobs.map((j) => [j.id, j.status, j.costUsd]), STATE.external.map((p) => p.pid), STATE.history.length, dueCount(), ui]);
   // Profile, apps, sheet, usage, providers, and settings pages hold their own data/inputs, so background refreshes don't rebuild them once on screen.
   // Also defer background rebuilds while a row overflow menu is open so it is never yanked shut under the user's cursor.
   if (!force && (sig === lastSig || (renderedPage === page && document.querySelector("details.row-more[open]")) || ((page === "profile" || page === "apps" || page === "sheet" || page === "usage" || page === "providers" || page === "settings") && renderedPage === page))) {
     tickDurations();
     return;
   }
+  const samePage = renderedPage === page;
   renderedPage = page;
   lastSig = sig;
-  const focusTok = captureFocusTarget();
-  const scrolls = [...document.querySelectorAll(".table-wrap")].map((e) => e.scrollTop);
+  const wasInMain = $("#main").contains(document.activeElement);
+  const focusTok = samePage ? captureFocusTarget() || ([document.body, $("#main")].includes(document.activeElement) ? pendingFocus : null) : null;
+  const SCROLLERS = ".table-wrap, .toolbar .pill-row, .subtabs, .toolbar .seg";
+  const scrolls = samePage ? [...document.querySelectorAll(SCROLLERS)].map((e) => [e.scrollTop, e.scrollLeft]) : [];
   closeAllRowMenus();
   // The "toggle" event is async, so read the open state before the rows are replaced.
   document.querySelectorAll("details.sl-why[data-why-url]").forEach((d) => openWhyUrls[d.open ? "add" : "delete"](d.dataset.whyUrl));
+  rendering = true;
+  try {
   $("#main").innerHTML = page === "ops" ? renderOps() : page === "aio" ? renderAio() : page === "providers" ? renderProviders() : page === "settings" ? renderSettings() : page === "usage" ? renderUsage() : page === "profile" ? renderProfile() : page === "apps" ? renderApps() : page === "sheet" ? renderSheet() : page === "activity" ? renderActivity() : renderOverview();
+  } finally { rendering = false; }
   ensureOfflineBanner();
-  [...document.querySelectorAll(".table-wrap")].forEach((e, i) => (e.scrollTop = scrolls[i] || 0));
-  restoreFocusTarget(focusTok);
+  [...document.querySelectorAll(SCROLLERS)].forEach((e, i) => {
+    if (!e.matches(".table-wrap")) e.classList.toggle("scrolls", e.scrollWidth > e.clientWidth + 1);
+    [e.scrollTop, e.scrollLeft] = scrolls[i] || [0, 0];
+  });
+  announceResults();
+  if (!samePage) {
+    announceWanted = null;
+    pendingFocus = null;
+    focusWanted = "";
+    if (wasInMain) $("#main").focus({ preventScroll: true });
+    return;
+  }
+  pendingFocus = focusTok && !restoreFocusTarget(focusTok) ? focusTok : null;
+  // Wait on the page itself, which presses nothing, until the control comes back.
+  if (pendingFocus && document.activeElement === document.body) $("#main").focus({ preventScroll: true });
+  const wanted = focusWanted && $(focusWanted);
+  if (wanted && ([document.body, $("#main")].includes(document.activeElement) || document.activeElement?.dataset?.opsmore)) {
+    wanted.focus();
+    focusWanted = "";
+  }
 }
-function go(p) { page = p; history.replaceState(null, "", "#" + p); updateDocTitle(); window.scrollTo({ top: 0 }); render(true); }
+function go(p) { history[p === page ? "replaceState" : "pushState"](null, "", "#" + p); page = p; updateDocTitle(); window.scrollTo({ top: 0 }); render(true); }
 
 // ---------- Run flow ----------
+// A key that is auto-repeating, or was already down when a dialog opened, must never activate anything inside it.
+// Guarding the dialog itself covers every opener (row button, card, menu item, shortcut).
+function guardDialogKeys(dlg) {
+  const fresh = new Set(); // keys that got their first keydown inside this dialog
+  const typing = (el) => el.matches?.("textarea, input:not([type=checkbox]):not([type=radio])");
+  dlg.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (!e.repeat) { fresh.add(e.key); return; }
+    if (e.target.matches?.("textarea") || (e.key === " " && typing(e.target))) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+  dlg.addEventListener("keyup", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (!fresh.delete(e.key) && !typing(e.target)) e.preventDefault();
+  }, true);
+  dlg.addEventListener("close", () => fresh.clear());
+}
 function knownJobs(repo) {
   const scrapeMeta = new Map();
   for (const j of STATE.repos.aio.scrape.jobs) {
@@ -3423,10 +3620,14 @@ function knownJobs(repo) {
     note: (i.posted ? "posted " + ago(i.posted) : (i.location || "career-ops pipeline")).replace(/\\([\[\]()_*])/g, '$1'),
     region: regionOf(i.location, i.region), postedTs: Date.parse(i.posted || "") || 0, rankScore: 0,
   }));
+  const listed = (STATE.opsShortlist?.items || []).map((i) => ({
+    url: i.url, company: i.company, role: i.role, source: "ops", note: `shortlisted · ${i.fit}% fit`,
+    region: regionOf(i.location, i.region), postedTs: 0, rankScore: 0,
+  }));
   const byUrl = new Map();
   const norm = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
   const byKey = new Map();
-  for (const j of [...ranked, ...found, ...pending]) {
+  for (const j of [...ranked, ...found, ...pending, ...listed]) {
     const k = normUrl(j.url);
     if (!k) continue;
     const compKey = norm(j.company) + "|" + norm(j.role);
@@ -3452,7 +3653,7 @@ function knownJobs(repo) {
     (b.rankScore - a.rankScore)
   );
 }
-function pickerRows(q, selected, repo) {
+function pickerRows(q, selected, repo, seed) {
   const ql = q.toLowerCase();
   const all = knownJobs(repo);
   const filtered = all.filter((j) => !ql || `${j.company} ${j.role} ${j.note}`.toLowerCase().includes(ql));
@@ -3467,7 +3668,9 @@ function pickerRows(q, selected, repo) {
   }
   // The job you clicked "Fill form" on always shows first, even if it's older than the cap.
   const selNorm = selected ? normUrl(selected) : "";
-  const chosen = !ql && selNorm && all.find((j) => normUrl(j.url) === selNorm);
+  let chosen = !ql && selNorm && all.find((j) => normUrl(j.url) === selNorm);
+  // The clicked link can be missing from the lists, or merged into the same company + role under another URL.
+  if (!chosen && !ql && seed && normUrl(seed.url) === selNorm) chosen = { url: seed.url, company: seed.company, role: seed.role, note: "the job you clicked" };
   if (chosen) rows = [chosen, ...rows.filter((j) => j !== chosen)];
   const hasMatch = selNorm && rows.some((j) => normUrl(j.url) === selNorm);
   return rows.length ? rows.map((j, idx) => {
@@ -3527,28 +3730,31 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
     ? { url: presetUrl, company: seedMeta.company || "", role: seedMeta.role || "" }
     : null;
   const initialJobs = a.input === "url" ? knownJobs(a.repo) : [];
-  const initialSel = a.input === "url" ? (presetUrl || (isAutoApply ? "" : (initialJobs[0]?.url || ""))) : "";
+  const initialSel = a.input === "url" ? (presetUrl || "") : "";
   f.innerHTML = `
     <div class="dlg-head"><span class="ic">${ic(a.icon)}</span><div><h2 id="dlgTitle">${esc(a.label)}</h2><p>${esc(a.desc)}</p></div></div>
     <div class="dlg-body">
-    ${isAutoApply ? `<div class="dlg-job-summary is-empty" id="dlgJobSummary"></div>` : ""}
-    ${a.input === "url" ? `${initialJobs.length ? `<div class="picker"><span class="lbl">Pick a job${hasPresetUrl ? "" : (isAutoApply ? " (none selected)" : " (newest is selected)")}</span>
+    ${a.input === "url" ? `<div class="dlg-job-summary is-empty" id="dlgJobSummary"></div>` : ""}
+    ${a.input === "url" ? `${hasPresetUrl ? `<details class="dlg-change"><summary>Change job</summary>` : ""}${initialJobs.length || seed ? `<div class="picker"><span class="lbl">Pick a job${hasPresetUrl ? "" : " (none selected)"}</span>
         <label class="search">${ic("search")}<input id="dlgFind" aria-label="Search jobs by company or role" placeholder="Search ${initialJobs.length} jobs by company or role…" autocomplete="off"></label>
-        <div class="list" id="dlgList" role="listbox" aria-label="Matching jobs">${pickerRows("", initialSel, a.repo)}</div></div><div class="or">or paste any other job link</div>` : ""}
-        <input id="dlgUrl" type="url" aria-label="Job URL" placeholder="https://jobs.example.com/123" value="${esc(initialSel)}" autocomplete="off">` : ""}
+        <div class="list" id="dlgList" role="listbox" aria-label="Matching jobs">${pickerRows("", initialSel, a.repo, seed)}</div></div><div class="or">or paste any other job link</div>` : ""}
+        <input id="dlgUrl" type="url" aria-label="Job URL" placeholder="https://jobs.example.com/123" value="${esc(initialSel)}" autocomplete="off">${hasPresetUrl ? `</details>` : ""}` : ""}
     ${isAutoApply ? `<label class="pf-check" id="dlgConfirmLabel"><input type="checkbox" id="dlgConfirm"> <span class="confirm-txt" id="dlgConfirmText">I checked this job, submit it</span></label>` : ""}
     ${a.askBox ? `<div style="margin-top:4px">${presetText ? `<pre class="small" style="margin:0 0 8px;padding:8px 10px;background:var(--subtle);border:1px solid var(--hairline);border-radius:var(--r-6);white-space:pre-wrap">${esc(presetText)}</pre>` : ""}<label class="lbl" for="dlgAskQ">Question or form field to answer (optional)</label><textarea id="dlgAskQ" rows="3" placeholder="Paste any application question (e.g. Why do you want to work here? / Notice period / System design example)…" style="width:100%;margin-top:4px"></textarea></div>` : ""}
     <div class="err-text" id="dlgErr" role="alert" aria-live="assertive"></div>
     ${isAi ? chatNote : `<div class="small muted">Free — runs a script on your computer.</div>`}
     </div>
-    <div class="dlg-foot">${isAi ? `<span class="tag ai" style="margin-right:auto" title="Change it under “AI model” in the sidebar">${ic("spark")}${esc(runModel(a))}</span>` : ""}<button class="btn" value="cancel">Cancel</button><button class="btn ${isAi ? "ai" : "primary"}" id="dlgGo" ${isAutoApply ? "disabled" : ""}>${ic(isAi ? "spark" : "arrow")}Start</button></div>`;
-  const syncAutoApplyJob = (rawUrl, resetConfirm) => {
-    if (!isAutoApply) return;
-    if (resetConfirm) {
+    <div class="dlg-foot">${isAi ? `<span class="tag ai" style="margin-right:auto" title="Change it under “AI model” in the sidebar">${ic("spark")}${esc(runModel(a))}</span>` : ""}<button class="btn" value="cancel">Cancel</button><button class="btn ${isAi ? "ai" : "primary"}" id="dlgGo" ${isAutoApply || (a.input === "url" && !initialSel) ? "disabled" : ""}>${ic(isAi ? "spark" : "arrow")}Start</button></div>`;
+  const syncJobSummary = (rawUrl, resetConfirm) => {
+    if (a.input !== "url") return;
+    if (isAutoApply && resetConfirm) {
       const cb = $("#dlgConfirm");
       if (cb) cb.checked = false;
       const goBtn = $("#dlgGo");
       if (goBtn) goBtn.disabled = true;
+    } else if (!isAutoApply) {
+      const goBtn = $("#dlgGo");
+      if (goBtn) goBtn.disabled = !String(rawUrl || "").trim();
     }
     const info = resolveAutoApplyJob(rawUrl, seed, a.repo);
     const box = $("#dlgJobSummary");
@@ -3557,7 +3763,7 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
       if (info.state === "known") {
         box.innerHTML = `<span class="small muted">Selected job</span><b>${esc(info.label)}</b><span class="url">${esc(info.url)}</span>`;
       } else if (info.state === "unknown") {
-        box.innerHTML = `<span class="small"><b>Unknown URL — not in your lists</b></span><span>Double-check this link before confirming auto-apply.</span><span class="url">${esc(info.url)}</span>`;
+        box.innerHTML = `<span class="small"><b>Unknown URL — not in your lists</b></span><span>Double-check this link before ${isAutoApply ? "confirming auto-apply" : "you start"}.</span><span class="url">${esc(info.url)}</span>`;
       } else {
         box.innerHTML = `<span>No job selected yet — pick a job or paste a URL below.</span>`;
       }
@@ -3569,11 +3775,13 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
       else ct.textContent = `I checked this job, submit it`;
     }
   };
-  if (isAutoApply) syncAutoApplyJob(initialSel, false);
+  syncJobSummary(initialSel, false);
+  const opener = document.activeElement?.closest(".row-more")?.querySelector("summary") || document.activeElement;
+  dlgReturn = { node: opener, tok: focusToken(opener) };
   $("#dlg").showModal();
   const focusEl = a.askBox ? $("#dlgAskQ")
     : isAutoApply ? (hasPresetUrl ? $("#dlgConfirm") : ($("#dlgFind") || $("#dlgUrl")))
-    : (a.input === "url" && !$("#dlgUrl").value ? $("#dlgUrl") : $("#dlgGo"));
+    : (a.input === "url" && !$("#dlgUrl").value ? ($("#dlgFind") || $("#dlgUrl")) : $("#dlgGo"));
   focusEl?.focus();
   if (isAutoApply) {
     $("#dlgConfirm")?.addEventListener("change", (ev) => {
@@ -3595,7 +3803,7 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
         x.setAttribute("aria-selected", String(on));
         x.tabIndex = on ? 0 : -1;
       });
-      syncAutoApplyJob(b.dataset.pick, true);
+      syncJobSummary(b.dataset.pick, true);
     });
     $("#dlgList")?.addEventListener("keydown", (e) => {
       const opts = [...$("#dlgList").querySelectorAll('[role="option"]')];
@@ -3616,7 +3824,7 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
         if (cur) { e.preventDefault(); cur.click(); }
       }
     });
-    $("#dlgFind")?.addEventListener("input", (e) => { $("#dlgList").innerHTML = pickerRows(e.target.value, $("#dlgUrl").value, a.repo); });
+    $("#dlgFind")?.addEventListener("input", (e) => { $("#dlgList").innerHTML = pickerRows(e.target.value, $("#dlgUrl").value, a.repo, seed); });
     $("#dlgUrl").addEventListener("input", () => {
       const val = $("#dlgUrl").value;
       const cur = normUrl(val);
@@ -3631,13 +3839,13 @@ function openDialog(a, presetUrl, presetText, seedMeta) {
       });
       if (!matched && picks[0]) picks[0].tabIndex = 0;
       if ($("#dlgErr")) $("#dlgErr").textContent = "";
-      syncAutoApplyJob(val, true);
+      syncJobSummary(val, true);
     });
     $("#dlgUrl").addEventListener("paste", () => {
-      syncAutoApplyJob($("#dlgUrl").value, true);
+      syncJobSummary($("#dlgUrl").value, true);
     });
     $("#dlgUrl").addEventListener("change", () => {
-      syncAutoApplyJob($("#dlgUrl").value, true);
+      syncJobSummary($("#dlgUrl").value, true);
     });
   }
   $("#dlgGo").onclick = async (e) => {
@@ -3745,6 +3953,7 @@ function showDrawerEl() {
   const d = $("#drawer");
   if (!d.classList.contains("open")) {
     drawerReturnFocus = document.activeElement;
+    drawerReturnTok = focusToken(drawerReturnFocus);
     d.removeAttribute("inert");
     d.classList.add("open");
     $("#scrim").classList.add("open");
@@ -3816,18 +4025,24 @@ function closeDrawer() {
   d.setAttribute("inert", "");
   if (es) { es.close(); es = null; }
   drawerJob = null;
-  if (drawerReturnFocus && typeof drawerReturnFocus.focus === "function" && document.contains(drawerReturnFocus)) {
+  $("#dSay").textContent = "";
+  delete $("#dSay").dataset.said;
+  if (drawerReturnFocus?.isConnected && typeof drawerReturnFocus.focus === "function") {
     drawerReturnFocus.focus();
+  } else if (drawerReturnTok?.page === page) {
+    restoreFocusTarget(drawerReturnTok);
   }
-  drawerReturnFocus = null;
+  drawerReturnFocus = drawerReturnTok = null;
 }
 const findJob = (id) => STATE.jobs.find((x) => x.id === id) || STATE.history.find((x) => x.id === id);
 const DRAWER_STATUS = { ok: "Finished", failed: "Something went wrong", running: "Working…", stopping: "Stopping…", stopped: "Stopped", waiting: "Waiting for your reply", finishing: "Finishing…" };
 function quickReplies(j) {
   const q = (j.lastAi || "").toLowerCase();
   if (/submit/.test(q) && /review|ready/.test(q)) return ["I submitted it", "I'll submit it later", "Change something first"];
-  if (/proceed|go ahead|should i|shall i|want me to|draft/.test(q)) return ["Yes, go ahead", "No, stop here"];
-  return ["Yes", "No", "I'm not sure — what do you recommend?"];
+  if (!/\b(what|which|how|why|where|when|who)\b[^.!?\n]*\?\s*$/.test(q) && /proceed|go ahead|should i|shall i|want me to|draft/.test(q)) return ["Yes, go ahead", "No, stop here"];
+  const last = (q.match(/[^.!?\n]*\?/g) || []).pop()?.trim() || "";
+  const yesNo = /^(do|does|did|is|are|was|were|have|has|can|could|will|would|am|may)\b/.test(last) && !/\bor\b/.test(last);
+  return [...(yesNo ? ["Yes", "No"] : []), "I'm not sure — what do you recommend?"];
 }
 function updateDrawerHead() {
   const j = drawerJob && findJob(drawerJob);
@@ -3849,6 +4064,12 @@ function updateDrawerHead() {
   }
   const working = ["running", "stopping", "finishing"].includes(j.status);
   const waiting = j.status === "waiting";
+  // Polls call this often, so speak only when the run or its status changes.
+  const said = `${j.id}|${j.status}`;
+  if ($("#dSay").dataset.said !== said) {
+    $("#dSay").dataset.said = said;
+    $("#dSay").textContent = DRAWER_STATUS[j.status] || STATUS_TXT[j.status] || capWord(j.status);
+  }
   $("#dRepo").textContent = REPO[j.repo] + (j.kind === "claude" ? ` · conversation with ${agentName()}` : j.kind === "cvbuild" ? " · CV build (one AI step)" : j.kind === "fastfilter" ? " · fast AI filter (one step)" : " · script");
   $("#dTitle").textContent = j.label;
   $("#dMeta").textContent = `Started ${ago(j.startedAt)}${j.kind !== "cmd" && j.model ? ` · ${modelLabel(j.model)}${j.effort ? " · " + j.effort + " effort" : ""}` : ""}${j.input ? " · " + j.input.replace(/^https?:\/\//, "").slice(0, 60) : ""}${j.costUsd != null ? ` · AI cost so far $${j.costUsd.toFixed(2)}` : ""}`;
@@ -3935,17 +4156,36 @@ async function stop(body) {
 
 // ---------- Events ----------
 document.addEventListener("click", (e) => {
-  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-opsmore],[data-trackmore],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-scrapeall],[data-retry],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle]");
+  const t = e.target.closest("[data-nav],[data-run],[data-quick],[data-open],[data-stoppid],[data-fresh],[data-where],[data-opsmore],[data-trackmore],[data-aioshow],[data-appsshow],[data-report],[data-slall],[data-scrapeall],[data-retry],[data-pftype],[data-pfedit],[data-pfdel],[data-pfcancel],[data-pfview],[data-gap],[data-gapall],[data-usagerefresh],[data-theme-toggle],[data-duefollow],[data-shopen],[data-shmore],[data-jump],[data-copypath],[data-barwhere],[data-barq]");
   if (!t || t.closest("a")) return;
   const d = t.dataset;
-  if (d.nav) go(d.nav);
+  if (d.barwhere || d.barq) {
+    // Clear the other filters so the list matches what the bar counted.
+    Object.assign(ui, { opsWhere: d.barwhere || "all", opsFresh: "all", opsFilter: d.barq || "", opsLimit: 60 });
+    if (page !== "ops") go("ops"); else render(true);
+    loadPipeline(true);
+    $("#opsPendingH")?.scrollIntoView();
+    $("#opsPendingH")?.focus({ preventScroll: true });
+  }
+  else if (d.nav) { go(d.nav); if (d.anchor) document.getElementById(d.anchor)?.scrollIntoView(); }
+  else if (d.jump) { const el = document.getElementById(d.jump); el?.scrollIntoView(); el?.focus({ preventScroll: true }); }
+  else if (d.copypath) navigator.clipboard?.writeText(d.copypath).then(() => toast("Copied folder path")).catch(() => toast(`Copy failed. Folder: ${d.copypath}`));
+  else if (d.duefollow) { Object.assign(ui.sheet, { q: "", status: "due", limit: 20 }); go("sheet"); }
+  else if (d.shopen) { const id = Number(d.shopen), at = ui.sheet.open.indexOf(id); at < 0 ? ui.sheet.open.push(id) : ui.sheet.open.splice(at, 1); render(true); }
+  else if (d.shmore) {
+    const before = new Set([...document.querySelectorAll("table.sheet-table tbody tr")].map((tr) => tr.dataset.rowid));
+    ui.sheet.limit += 20;
+    render(true);
+    const next = [...document.querySelectorAll("table.sheet-table tbody tr")].find((tr) => !before.has(tr.dataset.rowid));
+    next?.querySelector("[data-shopen]")?.focus();
+  }
   else if (d.quick) handleRun(d.quick, d.url, (d.company || d.role) ? { url: d.url, company: d.company || "", role: d.role || "" } : undefined);
   else if (d.run) handleRun(d.run);
   else if (d.open) openDrawer(d.open);
   else if (d.stoppid) stop({ pid: +d.stoppid });
-  else if (d.fresh) { ui.opsFresh = d.fresh; ui.opsLimit = 60; loadPipeline(true); }
-  else if (d.where) { ui.opsWhere = d.where; ui.opsLimit = 60; loadPipeline(true); }
-  else if (d.opsmore) { ui.opsLimit = (Number(ui.opsLimit) || 60) + (Number(d.opsmore) || 60); loadPipeline(true); }
+  else if (d.fresh) { ui.opsFresh = d.fresh; try { localStorage.setItem("cc-opsFresh", d.fresh); } catch {} ui.opsLimit = 60; loadPipeline(true); }
+  else if (d.where) { ui.opsWhere = d.where; try { localStorage.setItem("cc-opsWhere", d.where); } catch {} ui.opsLimit = 60; loadPipeline(true); }
+  else if (d.opsmore) { focusWanted = `#opsPending tbody tr:nth-child(${(PIPE?.items.length || 0) + 1}) a`; ui.opsLimit = (Number(ui.opsLimit) || 60) + (Number(d.opsmore) || 60); loadPipeline(true); }
   else if (d.trackmore) { ui.track.limit = (Number(ui.track.limit) || 50) + (Number(d.trackmore) || 50); render(true); }
   else if (d.slall) { ui.slAll = !ui.slAll; render(true); }
   else if (d.scrapeall) { ui.scrapeAll = !ui.scrapeAll; render(true); }
@@ -3962,7 +4202,7 @@ document.addEventListener("click", (e) => {
   else if (d.pftype) { ui.pf.type = d.pftype; render(true); }
   else if (d.pfview) { ui.pf.view = d.pfview; render(true); }
   else if ("pfcancel" in d) { Object.assign(ui.pf, { title: "", detail: "", employer: "", date: "", tools: "", editing: null }); render(true); }
-  else if (d.pfedit) { const x = PROFILE.facts.find((y) => y.id === d.pfedit); if (x) { Object.assign(ui.pf, { type: x.type, title: x.title || "", detail: x.detail || "", employer: x.employer || "", date: x.date || "", tools: x.tools || "", editing: x.id }); render(true); scrollTo({ top: 0, behavior: "smooth" }); } }
+  else if (d.pfedit) { const x = PROFILE.facts.find((y) => y.id === d.pfedit); if (x) { Object.assign(ui.pf, { type: x.type, title: x.title || "", detail: x.detail || "", employer: x.employer || "", date: x.date || "", tools: x.tools || "", editing: x.id }); render(true); $('#main [data-pf="title"], #main [data-pf="detail"]')?.focus({ preventScroll: true }); scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); } }
   else if (d.pfdel) { const x = PROFILE.facts.find((y) => y.id === d.pfdel); if (x && confirmDestructive(`Remove “${x.title || x.detail}” from both tools? Only what this app added is removed.`)) profileCall("remove", { id: x.id }).then(() => toast("Removed from both tools")).catch((e) => toastError(friendlyError(e, "removing that fact"))); }
   else if (d.gap) { const p = ui.pf.gapsPicked; const i = p.indexOf(d.gap); i < 0 ? p.push(d.gap) : p.splice(i, 1); render(true); }
   else if ("gapall" in d) {
@@ -3979,9 +4219,24 @@ document.addEventListener("click", (e) => {
   else if ("themeToggle" in d) toggleTheme();
 });
 document.addEventListener("keydown", (e) => {
+  // Focus is restored across rebuilds and toasts, so a held key must not go on to press whatever it lands on.
+  if (e.repeat && (e.key === "Enter" || e.key === " ") && e.target.closest?.("button, summary, [role=button], [data-open], input[type=checkbox]")) {
+    e.preventDefault();
+    return;
+  }
+  if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyT") {
+    const btn = $("#toast.show button");
+    if (btn) {
+      e.preventDefault();
+      if (!$("#toast").contains(document.activeElement)) toastReturn = document.activeElement;
+      btn.focus();
+      return;
+    }
+  }
   const drawerEl = $("#drawer");
   const hasModalDlg = !!document.querySelector("dialog[open]");
   if (e.key === "Escape") {
+    $("#tip").style.opacity = 0;
     const openMenu = document.querySelector("details.row-more[open]");
     if (openMenu) {
       openMenu.open = false;
@@ -4030,12 +4285,48 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Enter" && e.target.id === "dlgFind") { e.preventDefault(); $("#dlgList .pick")?.click(); }
   if (e.key === "Enter" && e.target.id === "dlgUrl") { e.preventDefault(); if (!$("#dlgGo")?.disabled) $("#dlgGo")?.click(); }
+  // Triage keys act only while focus is inside a pending row, never in fields or with modifiers.
+  const row = !e.ctrlKey && !e.metaKey && !e.altKey && ["j", "k", "s", "r"].includes(e.key) && !e.target.matches?.("input, textarea, select") && e.target.closest?.("#opsPending tbody tr");
+  if (row) {
+    e.preventDefault();
+    if (e.key === "j" || e.key === "k") {
+      (e.key === "j" ? row.nextElementSibling : row.previousElementSibling)?.querySelector("a[href]")?.focus();
+    } else if (e.repeat) {
+      return; // a held key must not work its way down the list
+    } else if (e.key === "r") {
+      row.querySelector('[data-quick="ops-eval-url-ai"]')?.click();
+    } else {
+      const skip = row.querySelector("[data-skip]");
+      if (!skip || skip.disabled) return;
+      // Focus the row that takes this one's place. The list reloads later (sometimes twice), so render() does it once the row exists.
+      const last = row.sectionRowIndex === row.parentElement.rows.length - 1 && !(PIPE && PIPE.total > PIPE.items.length);
+      focusWanted = `#opsPending tbody tr:nth-child(${row.sectionRowIndex + (last ? 0 : 1)}) a[href]`;
+      skip.disabled = true;
+      skipJob({ ...skip.dataset }, false, skip).then((ok) => { if (!ok) focusWanted = ""; });
+    }
+    return;
+  }
   if (e.key === "Enter" && e.target.id === "opsQ") { e.preventDefault(); loadPipeline(true); }
+  // Sheet row editing: Enter saves, Escape cancels. A held Enter that opened the row must not save it.
+  if (e.target.dataset?.shd && (e.key === "Enter" || e.key === "Escape") && !e.isComposing) {
+    e.preventDefault();
+    if (e.repeat) return;
+    const b = e.target.closest("tr")?.querySelector(e.key === "Enter" ? "[data-shsave]" : "[data-shcancel]");
+    b?.focus({ preventScroll: true });
+    b?.click();
+  }
 });
+// Search boxes rebuild big tables, so wait for a pause in typing.
+let typingTimer = null;
+function renderSoon() {
+  const on = page;
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(() => { if (page === on) { announceWanted = 0; render(true); } }, 150);
+}
 document.addEventListener("input", (e) => {
   if (e.target.id === "opsQ") { ui.opsFilter = e.target.value; ui.opsLimit = 60; schedulePipelineLoad(); }
   if (e.target.id === "opsAddUrl") ui.opsAddUrl = e.target.value;
-  if (e.target.id === "trackSearch") { ui.track.search = e.target.value; ui.track.limit = ui.track.pageSize || 50; render(true); }
+  if (e.target.id === "trackSearch") { ui.track.search = e.target.value; ui.track.limit = ui.track.pageSize || 50; renderSoon(); }
   if (e.target.id === "baseResText") ui.baseRes.text = e.target.value;
   if (e.target.id === "baseResTextName") ui.baseRes.filename = e.target.value;
   if (e.target.id === "trackCompany") ui.track.form.company = e.target.value;
@@ -4053,7 +4344,7 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "toolsUsajobsKey") ui.toolsUsajobsKey = e.target.value;
   if (e.target.id === "toolsUsajobsEmail") ui.toolsUsajobsEmail = e.target.value;
   if (e.target.id === "toolsFreehireUrl") ui.toolsFreehireUrl = e.target.value;
-  if (e.target.id === "shQ") { ui.sheet.q = e.target.value; render(true); }
+  if (e.target.id === "shQ") { ui.sheet.q = e.target.value; ui.sheet.limit = 20; renderSoon(); }
   if (e.target.id === "shUrlInput") ui.sheet.sheetUrl = e.target.value;
   if (e.target.id === "shWebhookInput") ui.sheet.webhookUrl = e.target.value;
   if (SH_ADD_MAP[e.target.id]) ui.sheet.form[SH_ADD_MAP[e.target.id]] = e.target.value;
@@ -4100,7 +4391,7 @@ document.addEventListener("change", (e) => {
   if (e.target.id === "toolsProvider") ui.toolsProvider = e.target.value;
   if (e.target.id === "toolsEngine") ui.toolsEngine = e.target.value;
   if (e.target.id === "toolsTelemetry") ui.toolsTelemetry = e.target.checked;
-  if (e.target.id === "shIncludePending") { ui.sheet.includePending = e.target.checked; loadSheet(); }
+  if (e.target.id === "shIncludePending") { ui.sheet.includePending = e.target.checked; ui.sheet.limit = 20; loadSheet(); }
   if (e.target.id === "shUrlInput") ui.sheet.sheetUrl = e.target.value;
   if (e.target.id === "shWebhookInput") ui.sheet.webhookUrl = e.target.value;
   if (SH_ADD_MAP[e.target.id]) ui.sheet.form[SH_ADD_MAP[e.target.id]] = e.target.value;
@@ -4130,6 +4421,7 @@ document.addEventListener("click", (e) => {
       syncRuntimePlacement();
       const willOpen = slot.hidden;
       slot.hidden = !willOpen;
+      slot.style.top = `${$("#mobileBar").offsetHeight}px`;
       btn.setAttribute("aria-expanded", String(willOpen));
       if (willOpen) $("#providerPref")?.focus();
     }
@@ -4215,11 +4507,10 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("#shPushBtn")) pushAllToSheet();
   if (e.target.closest("#shCopyTsv")) copySheetTsv();
   if (e.target.closest("#shCopyScript")) navigator.clipboard?.writeText(APPS_SCRIPT_SNIPPET).then(() => toast("Copied Apps Script snippet")).catch(() => toast("Copy failed — select manually"));
-  if (e.target.closest("#shToggleAdd")) { ui.sheet.showAdd = !ui.sheet.showAdd; render(true); }
-  if (e.target.closest("#shAddCancel")) { ui.sheet.showAdd = false; render(true); }
-  if (e.target.closest("#shAddSave")) addSheetRow();
+  if (e.target.closest("#shToggleAdd")) { ui.sheet.addError = ""; ui.sheet.showAdd = !ui.sheet.showAdd; render(true); }
+  if (e.target.closest("#shAddCancel")) { ui.sheet.addError = ""; ui.sheet.showAdd = false; render(true); }
   const shF = e.target.closest("[data-shfilter]");
-  if (shF) { ui.sheet.status = shF.dataset.shfilter; render(true); }
+  if (shF) { ui.sheet.status = shF.dataset.shfilter; ui.sheet.limit = 20; render(true); }
   const shE = e.target.closest("[data-shedit]");
   if (shE) {
     const row = (SHEET?.rows || []).find((x) => String(x.id) === String(shE.dataset.shedit));
@@ -4236,9 +4527,8 @@ document.addEventListener("click", (e) => {
   }
   if (e.target.closest("#baseResAtsBtn")) runAtsCheck();
   if (e.target.closest("#trackSyncBtn")) syncTracking();
-  if (e.target.closest("#trackToggleAdd")) { ui.track.showAdd = !ui.track.showAdd; render(true); }
-  if (e.target.closest("#trackCancelAdd")) { ui.track.showAdd = false; render(true); }
-  if (e.target.closest("#trackAddBtn")) addTrackedApp();
+  if (e.target.closest("#trackToggleAdd")) { ui.track.addError = ""; ui.track.showAdd = !ui.track.showAdd; render(true); }
+  if (e.target.closest("#trackCancelAdd")) { ui.track.addError = ""; ui.track.showAdd = false; render(true); }
   const coverBtn = e.target.closest("[data-coverletter]");
   if (coverBtn) openCoverLetter(coverBtn.dataset.coverletter);
   if (e.target.closest("#clClose") || e.target.closest("#clClose2")) closeCoverDialog();
@@ -4338,7 +4628,32 @@ document.addEventListener("click", (e) => {
     profileCall("add", { facts: picked.map((t) => ({ type: "skill", title: t })) }).then(() => { ui.pf.gapsPicked = []; toast(`Added ${picked.length} skill(s) to both tools`); render(true); }).catch((er) => toastError(friendlyError(er, "saving that change")));
   }
 });
+document.addEventListener("submit", (e) => {
+  if (e.target.id !== "shAddForm" && e.target.id !== "trackAddForm") return;
+  e.preventDefault();
+  e.target.id === "shAddForm" ? addSheetRow() : addTrackedApp();
+});
 $("#dClose").onclick = closeDrawer; $("#scrim").onclick = closeDrawer;
+[$("#dlg"), $("#clDlg")].forEach((dlg) => {
+  guardDialogKeys(dlg);
+  new MutationObserver(placeToast).observe(dlg, { attributes: true, attributeFilter: ["open"] });
+});
+$("#dlg").addEventListener("close", () => {
+  const back = dlgReturn;
+  dlgReturn = null;
+  if (!back) return;
+  if ($("#drawer").classList.contains("open")) {
+    // The run log opened while the dialog was up: closing the log should return to the dialog's opener.
+    drawerReturnFocus = back.node;
+    drawerReturnTok = back.tok;
+    $("#dClose").focus({ preventScroll: true });
+  } else if (!document.activeElement?.offsetParent || document.activeElement === document.body) {
+    // The browser cannot return focus to a button inside a closed menu, so use the menu's own button.
+    if (back.node?.isConnected) back.node.focus();
+    else if (back.tok?.page === page) restoreFocusTarget(back.tok);
+  }
+});
+document.addEventListener("pointerdown", () => { pendingFocus = null; focusWanted = ""; });
 $("#toast")?.addEventListener("mouseenter", pauseToast);
 $("#toast")?.addEventListener("mouseleave", resumeToast);
 $("#toast")?.addEventListener("focusin", pauseToast);
@@ -4357,6 +4672,10 @@ document.addEventListener("toggle", (e) => {
     positionRowMenu(det);
   }
 }, true);
+document.addEventListener("focusout", (e) => {
+  const det = e.target.closest?.("details.row-more[open]");
+  if (det && e.relatedTarget && !det.contains(e.relatedTarget)) det.open = false;
+});
 addEventListener("scroll", () => {
   document.querySelectorAll("details.row-more[open]").forEach(positionRowMenu);
 }, true);
@@ -4407,7 +4726,16 @@ $("#dFixAi").onclick = () => {
   const out = [...$("#feed").querySelectorAll(".msg.out, .msg.err")].map((el) => el.textContent).join("\n").trim() || $("#feed").innerText.trim();
   openDialog(fixAct, null, out);
 };
-addEventListener("hashchange", () => { const p = location.hash.slice(1) || "overview"; if (p !== page) { page = p; render(true); } });
+addEventListener("hashchange", () => {
+  const p = location.hash.slice(1) || "overview";
+  if (p === page) return;
+  // Back and Forward change the page underneath, so anything floating over the old one closes.
+  if ($("#drawer").classList.contains("open")) closeDrawer();
+  document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+  page = p;
+  window.scrollTo({ top: 0 });
+  render(true);
+});
 
 // Tooltip (mouse, focus, and touch)
 const tip = $("#tip");

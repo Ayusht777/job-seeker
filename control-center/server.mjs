@@ -3135,8 +3135,8 @@ const server = http.createServer(async (req, res) => {
       if (!parsed.ok) return;
       const b = parsed.body;
       if (!b || typeof b !== "object") return json(res, 400, { error: "Invalid JSON body" });
-      if (!String(b.company || "").trim() && !String(b.role || "").trim()) {
-        return json(res, 400, { error: "Company or role is required" });
+      if (!String(b.company || "").trim() || !String(b.role || "").trim()) {
+        return json(res, 400, { error: "Company and role are required" });
       }
       try {
         const rawUrl = String(b.url || "").trim();
@@ -3236,8 +3236,8 @@ const server = http.createServer(async (req, res) => {
         if (b.id) {
           row = updateSheetRow(b.id, b);
         } else {
-          if (!String(b.company || "").trim() && !String(b.role || "").trim()) {
-            return json(res, 400, { error: "Company Name or Role is required" });
+          if (!String(b.company || "").trim() || !String(b.role || "").trim()) {
+            return json(res, 400, { error: "Company Name and Role are required" });
           }
           const rawUrl = String(b.url || "").trim();
           const app = upsertApplication({

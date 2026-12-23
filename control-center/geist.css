@@ -342,8 +342,10 @@ a {
   text-underline-offset: 2px;
 }
 
-a:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  a:hover {
+    text-decoration: underline;
+  }
 }
 
 button,
@@ -533,13 +535,17 @@ aside {
   transition: color 0.12s ease;
 }
 
-.nav:hover {
-  background: var(--subtle);
-  color: var(--ink);
+@media (hover: hover) {
+  .nav:hover {
+    background: var(--subtle);
+    color: var(--ink);
+  }
 }
 
-.nav:hover svg.i {
-  color: var(--ink);
+@media (hover: hover) {
+  .nav:hover svg.i {
+    color: var(--ink);
+  }
 }
 
 .nav.on {
@@ -1011,9 +1017,11 @@ section {
   transition: background 0.12s ease, border-color 0.12s ease, transform 0.05s ease;
 }
 
-.btn:hover {
-  border-color: var(--hairline-strong);
-  background: var(--subtle);
+@media (hover: hover) {
+  .btn:hover {
+    border-color: var(--hairline-strong);
+    background: var(--subtle);
+  }
 }
 
 .btn:active {
@@ -1026,9 +1034,11 @@ section {
   color: var(--on-primary);
 }
 
-.btn.primary:hover {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
+@media (hover: hover) {
+  .btn.primary:hover {
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
+  }
 }
 
 .btn.ai {
@@ -1037,8 +1047,10 @@ section {
   color: var(--on-ai);
 }
 
-.btn.ai:hover {
-  filter: brightness(1.06);
+@media (hover: hover) {
+  .btn.ai:hover {
+    filter: brightness(1.06);
+  }
 }
 
 .btn.ghost {
@@ -1047,9 +1059,11 @@ section {
   box-shadow: none;
 }
 
-.btn.ghost:hover {
-  background: var(--subtle);
-  border-color: var(--hairline);
+@media (hover: hover) {
+  .btn.ghost:hover {
+    background: var(--subtle);
+    border-color: var(--hairline);
+  }
 }
 
 .btn.sm {
@@ -1066,9 +1080,11 @@ section {
   color: var(--error-ink);
 }
 
-.btn.danger:hover {
-  border-color: var(--error);
-  background: var(--tag-fail-bg);
+@media (hover: hover) {
+  .btn.danger:hover {
+    border-color: var(--error);
+    background: var(--tag-fail-bg);
+  }
 }
 
 .btn:disabled {
@@ -1169,10 +1185,12 @@ td.acts .btn + .btn {
   transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
 }
 
-.action:hover {
-  border-color: var(--hairline-strong);
-  transform: translateY(-1px);
-  box-shadow: var(--shadow-card);
+@media (hover: hover) {
+  .action:hover {
+    border-color: var(--hairline-strong);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-card);
+  }
 }
 
 .action .top {
@@ -1256,7 +1274,7 @@ td.acts .btn + .btn {
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
 }
 
-@media (max-width: 900px) and (min-width: 521px) {
+@media (max-width: 1279px) and (min-width: 521px) {
   .action-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1394,6 +1412,7 @@ td.acts .btn + .btn {
    ========================================================================== */
 
 .hbars {
+  container-type: inline-size;
   display: grid;
   gap: 10px;
 }
@@ -1436,8 +1455,10 @@ td.acts .btn + .btn {
   white-space: nowrap;
 }
 
-.hbar:hover .bar {
-  filter: brightness(1.06);
+@media (hover: hover) {
+  .hbar:hover .bar {
+    filter: brightness(1.06);
+  }
 }
 
 .cols {
@@ -1478,8 +1499,10 @@ td.acts .btn + .btn {
   transition: height 0.4s cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
-.col:hover .bar {
-  filter: brightness(1.06);
+@media (hover: hover) {
+  .col:hover .bar {
+    filter: brightness(1.06);
+  }
 }
 
 .col .v {
@@ -1495,11 +1518,29 @@ td.acts .btn + .btn {
   padding: 6px 4px 0;
 }
 
+.col,
 .col-labels span {
+  min-width: 0;
+}
+
+.col-labels span {
+  overflow-wrap: anywhere;
   flex: 1;
   text-align: center;
   font-size: 12px;
   color: var(--mute);
+}
+
+/* Narrow cards: the label sits above its bar instead of being cut off. */
+@container (max-width: 400px) {
+  .hbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .hbar .lbl {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 
 .meter {
@@ -1645,8 +1686,10 @@ td.acts .btn + .btn {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.seg button:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .seg button:hover {
+    color: var(--ink);
+  }
 }
 
 .seg button.on {
@@ -1694,8 +1737,10 @@ td.acts .btn + .btn {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.subtabs button:hover {
-  color: var(--ink);
+@media (hover: hover) {
+  .subtabs button:hover {
+    color: var(--ink);
+  }
 }
 
 .subtabs button.on {
@@ -1757,8 +1802,10 @@ tbody tr:first-child td {
   border-top: 0;
 }
 
-tr:hover td {
-  background: var(--row-hover);
+@media (hover: hover) and (min-width: 641px) {
+  tr:hover td {
+    background: var(--row-hover);
+  }
 }
 
 td.company {
@@ -1852,10 +1899,12 @@ td.acts:has(details.row-more[open]) {
   padding: 7px 9px;
 }
 
-.row-more-menu .btn:hover {
-  background: var(--subtle);
-  border-color: transparent;
-  color: var(--ink);
+@media (hover: hover) {
+  .row-more-menu .btn:hover {
+    background: var(--subtle);
+    border-color: transparent;
+    color: var(--ink);
+  }
 }
 
 .row-more-menu .btn.ai {
@@ -1864,11 +1913,13 @@ td.acts:has(details.row-more[open]) {
   color: var(--tag-ai-fg);
 }
 
-.row-more-menu .btn.ai:hover {
-  background: var(--ai-soft);
-  border-color: transparent;
-  color: var(--tag-ai-fg);
-  filter: none;
+@media (hover: hover) {
+  .row-more-menu .btn.ai:hover {
+    background: var(--ai-soft);
+    border-color: transparent;
+    color: var(--tag-ai-fg);
+    filter: none;
+  }
 }
 
 .row-more-menu .btn.primary {
@@ -1877,10 +1928,12 @@ td.acts:has(details.row-more[open]) {
   color: var(--on-primary);
 }
 
-.row-more-menu .btn.primary:hover {
-  background: var(--primary-hover);
-  border-color: var(--primary-hover);
-  color: var(--on-primary);
+@media (hover: hover) {
+  .row-more-menu .btn.primary:hover {
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
+    color: var(--on-primary);
+  }
 }
 
 .row-more-menu .btn.auto-item {
@@ -1889,10 +1942,12 @@ td.acts:has(details.row-more[open]) {
   background: var(--subtle);
 }
 
-.row-more-menu .btn.auto-item:hover {
-  border-color: var(--warning);
-  background: var(--tag-wait-bg);
-  color: var(--tag-wait-fg);
+@media (hover: hover) {
+  .row-more-menu .btn.auto-item:hover {
+    border-color: var(--warning);
+    background: var(--tag-wait-bg);
+    color: var(--tag-wait-fg);
+  }
 }
 
 .row-more-menu .menu-sep {
@@ -1920,9 +1975,16 @@ td.acts:has(details.row-more[open]) {
   color: var(--mute);
 }
 
+table.sheet-table .sh-more {
+  display: none;
+}
+
 .sheet-wrap {
   overflow-x: auto;
   max-width: 100%;
+  /* One tall box instead of a short one inside a scrolling page; the padding keeps focus out from under the sticky header. */
+  max-height: calc(100dvh - 80px);
+  scroll-padding-top: 56px;
 }
 
 table.sheet-table th {
@@ -2019,8 +2081,10 @@ table.sheet-table .sh-center {
     background: var(--subtle);
     z-index: 3;
   }
-  tr:hover td.acts-sticky {
-    background: var(--row-hover);
+  @media (hover: hover) and (min-width: 641px) {
+    tr:hover td.acts-sticky {
+      background: var(--row-hover);
+    }
   }
   td.acts-sticky {
     white-space: normal;
@@ -2041,11 +2105,34 @@ table.sheet-table .sh-center {
     background: var(--subtle);
     z-index: 3;
   }
-  table.sheet-table tr:hover td.sh-acts {
-    background: var(--row-hover);
+  @media (hover: hover) and (min-width: 641px) {
+    table.sheet-table tr:hover td.sh-acts {
+      background: var(--row-hover);
+    }
   }
   .sl-row {
     grid-template-columns: 30px minmax(0, 1fr) 70px minmax(0, 260px);
+  }
+  /* Company stays put while the row scrolls sideways, so the row being edited is identifiable. */
+  .sheet-wrap {
+    scroll-padding-left: 150px;
+  }
+  table.sheet-table th:first-child,
+  table.sheet-table td:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--elevated);
+    box-shadow: inset -1px 0 0 var(--hairline-strong);
+    z-index: 2;
+  }
+  table.sheet-table th:first-child {
+    background: var(--subtle);
+    z-index: 4;
+  }
+  @media (hover: hover) and (min-width: 641px) {
+    table.sheet-table tr:hover td:first-child {
+      background: var(--row-hover);
+    }
   }
 }
 
@@ -2107,10 +2194,12 @@ th {
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
-.pf-types button:hover {
-  border-color: var(--hairline-strong);
-  background: var(--subtle);
-  color: var(--ink);
+@media (hover: hover) {
+  .pf-types button:hover {
+    border-color: var(--hairline-strong);
+    background: var(--subtle);
+    color: var(--ink);
+  }
 }
 
 .pf-types button:focus-visible {
@@ -2220,10 +2309,12 @@ th {
   transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
-.chip:hover {
-  border-color: var(--hairline-strong);
-  background: var(--subtle);
-  color: var(--ink);
+@media (hover: hover) {
+  .chip:hover {
+    border-color: var(--hairline-strong);
+    background: var(--subtle);
+    color: var(--ink);
+  }
 }
 
 .chip:focus-visible {
@@ -2244,10 +2335,12 @@ th {
   color: var(--mute);
 }
 
-.chip.is-static:hover {
-  border-color: var(--hairline);
-  background: var(--subtle);
-  color: var(--mute);
+@media (hover: hover) {
+  .chip.is-static:hover {
+    border-color: var(--hairline);
+    background: var(--subtle);
+    color: var(--mute);
+  }
 }
 
 .pf-skill-bar {
@@ -2558,8 +2651,10 @@ th {
   transition: background 0.12s ease;
 }
 
-.run-item:hover {
-  background: var(--subtle);
+@media (hover: hover) {
+  .run-item:hover {
+    background: var(--subtle);
+  }
 }
 
 .run-item .ic {
@@ -2907,9 +3002,11 @@ th {
   transition: border-color 0.12s ease, color 0.12s ease;
 }
 
-.composer .chips button:hover {
-  border-color: var(--accent);
-  color: var(--ink);
+@media (hover: hover) {
+  .composer .chips button:hover {
+    border-color: var(--accent);
+    color: var(--ink);
+  }
 }
 
 .composer .box {
@@ -3199,8 +3296,10 @@ span[data-open] {
   line-height: 1.4;
 }
 
-.dlg .pf-check:hover {
-  border-color: var(--hairline-strong);
+@media (hover: hover) {
+  .dlg .pf-check:hover {
+    border-color: var(--hairline-strong);
+  }
 }
 
 .dlg .pf-check input[type="checkbox"] {
@@ -3270,8 +3369,10 @@ span[data-open] {
   border-top: 0;
 }
 
-.pick:hover {
-  background: var(--subtle);
+@media (hover: hover) {
+  .pick:hover {
+    background: var(--subtle);
+  }
 }
 
 .pick.on {
@@ -3284,12 +3385,13 @@ span[data-open] {
 }
 
 .pick .t b {
-  display: block;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   font-weight: 600;
   font-size: 13px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .pick .t span {
@@ -3517,9 +3619,11 @@ span[data-open] {
   transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
 
-.pill-btn:hover {
-  border-color: var(--hairline-strong);
-  color: var(--ink);
+@media (hover: hover) {
+  .pill-btn:hover {
+    border-color: var(--hairline-strong);
+    color: var(--ink);
+  }
 }
 
 .pill-btn.on {
@@ -3551,9 +3655,11 @@ span[data-open] {
   text-decoration: none;
 }
 
-.resume-chip:hover {
-  border-color: var(--accent);
-  text-decoration: none;
+@media (hover: hover) {
+  .resume-chip:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
 }
 
 .mono-path {
@@ -3808,10 +3914,12 @@ span[data-open] {
   margin-right: 10px;
 }
 
-.resume-upload-box input[type="file"]::file-selector-button:hover,
-.resume-upload-box input[type="file"]::-webkit-file-upload-button:hover {
-  border-color: var(--hairline-strong);
-  background: var(--subtle);
+@media (hover: hover) {
+  .resume-upload-box input[type="file"]::file-selector-button:hover,
+  .resume-upload-box input[type="file"]::-webkit-file-upload-button:hover {
+    border-color: var(--hairline-strong);
+    background: var(--subtle);
+  }
 }
 
 .resume-upload-box .btn,
@@ -4052,6 +4160,10 @@ details.pf-disclosure.pf-box {
 }
 
 @media (max-width: 860px) {
+  /* Keeps focused controls out from under the sticky mobile bar. */
+  html {
+    scroll-padding-top: 69px;
+  }
   .shell {
     grid-template-columns: 1fr;
     background: var(--canvas);
@@ -4461,6 +4573,7 @@ details.pf-disclosure.pf-box {
   .subtabs button,
   .pill-btn,
   .pf-types button,
+  button.hbar,
   .chip:not(.is-static),
   details > summary,
   select,
@@ -4477,6 +4590,19 @@ details.pf-disclosure.pf-box {
   table.sheet-table .sh-center input[type="checkbox"] {
     width: 24px;
     height: 24px;
+  }
+  table.sheet-table tr:not(.sh-open) td.sh-extra,
+  table.sheet-table tr:not(.sh-editing) td.sh-empty {
+    display: none;
+  }
+  table.sheet-table .sh-more {
+    display: inline-flex;
+  }
+  table.sheet-table td.sh-cap .sh-clamp {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .mobile-bar-acts .btn.icon-btn {
     min-width: 38px;
@@ -4594,5 +4720,328 @@ details.pf-disclosure.pf-box {
     animation: none;
     width: 100%;
     opacity: 0.5;
+  }
+}
+
+/* ==========================================================================
+   Follow-up tile, job change disclosure, toast shortcut, run log focus
+   ========================================================================== */
+
+button.stat-btn {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: block;
+  width: 100%;
+}
+button.stat-btn > span {
+  display: block;
+}
+button.stat-btn > .label {
+  display: flex;
+}
+@media (hover: hover) {
+  button.stat-btn:hover {
+    border-color: var(--hairline-strong);
+  }
+}
+.dlg-change > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.dlg-change[open] > * + * {
+  margin-top: 8px;
+}
+.dlg-change #dlgUrl {
+  width: 100%;
+}
+#toast .toast-key {
+  font: 500 11px/1.4 var(--font-mono);
+  opacity: 0.8;
+  white-space: nowrap;
+}
+@media (hover: none) and (pointer: coarse) {
+  #toast .toast-key {
+    display: none;
+  }
+}
+.feed:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Forced colours flatten the box-shadow and border-colour focus styles on fields. */
+@media (forced-colors: active) {
+  input:focus,
+  select:focus,
+  textarea:focus,
+  .search:focus-within {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
+/* ==========================================================================
+   Row actions, ops layout, stacked-table labels, overlays and touch
+   ========================================================================== */
+
+/* Row actions stay neutral so the page header's action leads; violet marks AI in the label only. */
+.btn.ai-text {
+  color: var(--tag-ai-fg);
+}
+.jump-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ops-stats {
+  margin-top: 16px;
+}
+.fc-grid {
+  align-items: start;
+}
+.field .help code {
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 641px) {
+  #opsPending td.acts-sticky .acts-group {
+    flex-wrap: nowrap;
+  }
+  /* The sheet's Actions column is only as wide as its buttons. */
+  table.sheet-table td.sh-acts {
+    min-width: 0;
+    width: 1%;
+  }
+}
+
+/* Below this the shortlist has no room for three buttons on one line. */
+@media (min-width: 1100px) {
+  .table-wrap td.acts-sticky .acts-group {
+    flex-wrap: nowrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .table-wrap table:not(.sheet-table) td[data-label]::before {
+    content: attr(data-label) " ";
+    font: 500 10.5px/1.4 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mute);
+    margin-right: 6px;
+  }
+  .table-wrap td[data-label]:empty {
+    display: none;
+  }
+  /* Action cards become one row each, so the job lists are not two screens down. */
+  .action-grid {
+    gap: 8px;
+  }
+  .action-grid .card.action {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px 12px;
+  }
+  .action-grid .action .top {
+    display: contents;
+  }
+  .action-grid .action .top .ic {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .action-grid .action h3 {
+    grid-column: 2;
+    grid-row: 1;
+    margin: 0;
+  }
+  .action-grid .action .top .tag {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .action-grid .action p,
+  .action-grid .action:not(.is-running) .go {
+    display: none;
+  }
+  .action-grid .action .go {
+    grid-column: 1 / -1;
+  }
+}
+
+/* The track table drops its header from 960px down. */
+@media (max-width: 960px) {
+  .track-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font: 500 10.5px/1.4 var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--mute);
+    margin-bottom: 2px;
+  }
+}
+
+/* The page behind the drawer or a dialog stays put. */
+html {
+  scrollbar-gutter: stable;
+}
+html:has(.drawer.open),
+html:has(dialog:modal) {
+  overflow: hidden;
+}
+.feed,
+.dlg-body,
+.picker .list {
+  overscroll-behavior: contain;
+}
+
+table.sheet-table .sh-center input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+}
+
+/* Tablets get the narrow layout with a finger, so targets grow there too. Phones are covered above. */
+@media (min-width: 641px) and (pointer: coarse) {
+  .btn,
+  .btn.sm,
+  .seg button,
+  .subtabs button,
+  .pill-btn,
+  .pf-types button,
+  button.hbar,
+  .chip:not(.is-static),
+  .mobile-nav .nav,
+  details > summary,
+  select,
+  textarea,
+  table.sheet-table select,
+  table.sheet-table input:not([type="checkbox"]),
+  input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"]),
+  [data-trackstatus],
+  label:has(> input:is([type="checkbox"], [type="radio"])) {
+    min-height: 44px;
+  }
+  .btn.icon-btn {
+    min-width: 44px;
+  }
+}
+
+/* The dialog's search box draws the border; its input, focused on open, must not draw a second one. */
+.dlg .search input {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  padding: 7px 0;
+}
+
+/* ==========================================================================
+   Polish: press feedback, small targets, filter rows, small screens
+   ========================================================================== */
+b,
+strong {
+  font-weight: 600;
+}
+.search:focus-within {
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+button,
+a,
+summary {
+  touch-action: manipulation;
+}
+.nav:active,
+.seg button:active,
+.subtabs button:active,
+.chip:not(.is-static):active,
+.pill-btn:active,
+.action:active,
+button.hbar:active {
+  background: var(--inset);
+}
+/* No specificity, so the 44px touch rules above still win. */
+:where(.btn, summary, .hbar, label:has(> input:is([type="checkbox"], [type="radio"]))) {
+  min-height: 24px;
+}
+button.hbar {
+  border: 0;
+  background: none;
+  padding: 0;
+  width: 100%;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--r-xs);
+}
+.funnel-applied {
+  margin: 10px 0 0;
+}
+.keys-hint {
+  margin: 0 0 8px;
+}
+@media (hover: none) {
+  .keys-hint {
+    display: none;
+  }
+}
+.drawer:not(.open) .progress i {
+  animation: none;
+}
+dialog {
+  transition: opacity 0.15s ease;
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+  }
+}
+
+/* Filter pills and tabs stay on one scrolling line; the faded edge says there is more. */
+@media (max-width: 640px) {
+  .toolbar .pill-row,
+  .subtabs,
+  .toolbar .seg {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    min-width: 0;
+    scrollbar-width: none;
+    padding: 3px;
+  }
+  /* Set by render() only when the row really overflows. */
+  .scrolls {
+    padding-right: 24px !important;
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+  .toolbar .pill-row > *,
+  .subtabs > *,
+  .toolbar .seg > * {
+    flex: none;
+    white-space: nowrap;
+  }
+  .table-wrap table:not(.sheet-table) td {
+    background: transparent;
+  }
+}
+@media (max-width: 520px) {
+  .dlg-foot .tag {
+    flex-basis: 100%;
+  }
+}
+
+/* iOS zooms into any field under 16px; this has to beat the per-component sizes. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 }

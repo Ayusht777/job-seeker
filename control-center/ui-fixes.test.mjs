@@ -332,11 +332,17 @@ describe("control-center UI fixes (U1-U10)", () => {
           stateObj.opsShortlist = { totalScanned: 0, createdAt: null, items: [] };
           return json(200, { ok: true });
         }
+        if (url.pathname === "/api/skip") {
+          pendingAll = pendingAll.filter((i) => i.url !== body.url);
+          stateObj.skipped = [...(stateObj.skipped || []), { url: body.url, from: "ops", at: new Date().toISOString() }];
+          return json(200, { ok: true });
+        }
         if (url.pathname === "/api/cover-letter") return json(200, { files: [] });
         if (url.pathname === "/api/profile") return json(200, { facts: [], gaps: { onlyAio: [], onlyOps: [] }, files: {}, current: { aio: "", ops: "" }, employers: [] });
         if (url.pathname === "/api/best-cv") return json(200, { exists: false });
         if (url.pathname === "/api/base-resume") return json(200, { active: null, history: [] });
         if (url.pathname === "/api/tracking") return json(200, trackingObj);
+        if (url.pathname === "/api/tracking/status") return json(200, { ok: true });
         if (url.pathname === "/api/usage") return json(200, { sessions: [] });
         if (url.pathname === "/api/log") return logStatus === 200 ? new Response("[ai] Done\n", { headers: { "content-type": "text/plain" } }) : json(logStatus, { error: "Log missing" });
         if (url.pathname === "/api/stream") return new Response("event: state\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } });
@@ -433,7 +439,7 @@ describe("control-center UI fixes (U1-U10)", () => {
       navCount: document.querySelector('[data-nav="apps"] .count')?.textContent?.trim(),
       statVal: [...document.querySelectorAll(".stat")].find((s) => s.textContent.includes("Applications"))?.querySelector(".value")?.textContent?.trim(),
       journeyApply: [...document.querySelectorAll(".journey .step")].find((s) => s.textContent.includes("Apply"))?.querySelector(".num")?.textContent?.trim(),
-      funnelApplied: [...document.querySelectorAll(".hbar")].find((s) => s.textContent.includes("Applied"))?.querySelector(".val")?.textContent?.trim(),
+      funnelApplied: document.querySelector(".funnel-applied b")?.textContent?.trim(),
     }));
     expect(ov).toEqual({ navCount: "18", statVal: "18", journeyApply: "18", funnelApplied: "18" });
 
@@ -625,7 +631,7 @@ describe("control-center UI fixes (U1-U10)", () => {
     expect(applyReq.body.url).toBe("https://jobs.example.com/role-1");
     expect(await page.locator("#dMarkApplied").isDisabled()).toBe(true);
 
-    await page.locator("#toast button").click();
+    await page.locator("#toast button", { hasText: "Undo" }).click();
     await page.waitForFunction(() => document.querySelector("#dMarkApplied").disabled === false);
     const undoReq = requests.find((r) => r.path === "/api/manual-apply" && r.body?.undo === true);
     expect(undoReq.body).toEqual({
@@ -812,6 +818,7 @@ describe("control-center UI fixes (U1-U10)", () => {
     expect(await page.locator("#dlgGo").isDisabled()).toBe(false);
 
     // 1. Picking another job from list clears checkbox, disables Start, and updates job name
+    await page.locator(".dlg-change > summary").click(); // picker is collapsed when a job was clicked
     await page.locator("#dlgList .pick").nth(1).click();
     expect(await page.locator("#dlgConfirm").isChecked()).toBe(false);
     expect(await page.locator("#dlgGo").isDisabled()).toBe(true);
@@ -1061,7 +1068,9 @@ describe("control-center UI fixes (U1-U10)", () => {
       usageAt = Date.now();
       go("usage");
     });
-    expect(await page.locator('tr[data-open="job-scan-ok"]').getAttribute("tabindex")).toBe("0");
+    // A12: the row stays a table row; a real button opens the run.
+    expect(await page.locator('tr[data-open="job-scan-ok"]').getAttribute("role")).toBeNull();
+    expect(await page.locator('button[data-open="job-scan-ok"]').textContent()).toBe("Open run");
 
     // #10: Cover-letter draft survives Esc and Close per application
     await page.evaluate(() => go("apps"));
@@ -1266,6 +1275,7 @@ describe("control-center UI fixes (U1-U10)", () => {
     await page.locator('[data-retry="sheet"]').click();
     await page.waitForFunction(() => Boolean(document.querySelector("table.sheet-table")));
     await page.locator("#shQ").fill("definitely-no-matching-row-xyz");
+    await page.waitForFunction(() => document.querySelector("#main").textContent.includes("No rows match that filter")); // search renders after a typing pause
     expect(await page.locator("#main").textContent()).toContain("No rows match that filter");
     await page.locator("#shQ").fill("");
 
@@ -1359,8 +1369,11 @@ describe("control-center UI fixes (U1-U10)", () => {
 
     // Check upward menu opening near bottom of viewport has flush 4px gap (no blank space)
     await page.keyboard.press("Escape");
+    // A short list cannot be scrolled far enough, so shrink the window until the last menu is at its bottom edge.
+    const menuBottom = await page.evaluate(() => Math.ceil([...document.querySelectorAll("details.row-more > summary")].at(-1).getBoundingClientRect().bottom + scrollY));
+    await page.setViewportSize({ width: 1440, height: Math.min(900, menuBottom + 12) });
     await page.evaluate(() => {
-      const det = document.querySelector("details.row-more");
+      const det = [...document.querySelectorAll("details.row-more")].at(-1);
       det.scrollIntoView({ block: "end" });
       window.scrollBy(0, -10);
       det.open = true;
@@ -1377,6 +1390,7 @@ describe("control-center UI fixes (U1-U10)", () => {
     expect(upwardGap.gap).toBeLessThanOrEqual(5);
     expect(upwardGap.topInView).toBe(true);
     await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1440, height: 900 });
 
     // #8: Input border contrast >= 3:1 in light and dark, 24px links under 640px, 320px zero overflow, short viewport dialog scroll
     const borderContrast = await page.evaluate(() => {
@@ -1502,7 +1516,7 @@ describe("control-center UI fixes (U1-U10)", () => {
     expect(await page.locator("#shLinkBtn").isVisible()).toBe(true);
     expect(await page.locator("#shSyncBtn").evaluate((el) => el.classList.contains("primary"))).toBe(false);
     await page.locator("#shAddSave").click();
-    expect(await page.locator("#shAddErr").textContent()).toContain("Enter a Company Name or Role");
+    expect(await page.locator("#shAddErr").textContent()).toContain("Enter a Company Name and a Role");
     expect(await page.locator("#shAddCompany").evaluate((el) => el.labels?.length)).toBeGreaterThan(0);
     await page.evaluate(() => { ui.sheet.showAdd = false; ui.sheet.addError = ""; });
 
@@ -1637,4 +1651,558 @@ describe("control-center UI fixes (U1-U10)", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     expect(pageErrors).toEqual([]);
   }, 15_000);
+
+  // ---------- UI round 3, wave 1 ----------
+  async function freshPage(hash = "overview", width = 1440, height = 900) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => { localStorage.removeItem("cc-opsWhere"); localStorage.removeItem("cc-opsFresh"); });
+    await page.goto("about:blank");
+    await page.goto(`${baseUrl}/#${hash}`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => Boolean(STATE && SHEET && TRACKING && ACTIONS.length));
+    await page.evaluate(() => render(true));
+    if (hash === "ops") await page.waitForFunction(() => Boolean(PIPE && !pipeLoading));
+    requests = [];
+  }
+  const runPosts = () => requests.filter((r) => r.path === "/api/run").length;
+  const dlgOpen = () => page.evaluate(() => document.querySelector("#dlg").open);
+
+  test("UI3W1 A1 (P0): holding Enter or Space on any opener never submits the dialog", async () => {
+    resetFixtures();
+    stateObj.jobs = []; // a live fill run would make the card open its log instead of the dialog
+    const openers = [
+      ["ops", '[data-quick="ops-fill-form"]'],
+      ["ops", '#opsPending [data-quick="ops-fill-form"]', "#opsPending tbody tr:first-child details.row-more > summary"],
+      ["ops", '[data-quick="ops-eval-url-ai"]'],
+      ["ops", ".action[data-run='ops-fill-form']"],
+      ["aio", '[data-quick="aio-fill-form"]'],
+    ];
+    for (const [view, sel, menu] of openers) {
+      for (const key of ["Enter", " "]) {
+        await freshPage(view);
+        if (menu) await page.locator(menu).click();
+        await page.locator(sel).first().focus();
+        await page.keyboard.down(key);
+        for (let i = 0; i < 4; i++) await page.keyboard.down(key); // auto-repeat
+        await page.keyboard.up(key); // Space on a plain button opens on release
+        await page.waitForTimeout(150);
+        expect(`${view} ${sel} [${key}] open=${await dlgOpen()} runs=${runPosts()}`).toBe(`${view} ${sel} [${key}] open=true runs=0`);
+      }
+    }
+    // Outside dialogs a held key presses a button once, even though focus is restored after each rebuild.
+    await freshPage("ops");
+    await page.locator("[data-opsmore]").focus();
+    await page.keyboard.down("Enter");
+    await page.waitForFunction(() => PIPE?.items.length === 120 && !pipeLoading);
+    for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await page.evaluate(() => ui.opsLimit)).toBe(120);
+    // A deliberate new press on Start still works, once.
+    await freshPage("ops");
+    await page.locator('[data-quick="ops-fill-form"]').first().focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(runPosts()).toBe(0);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(300);
+    expect(runPosts()).toBe(1);
+  }, 60_000);
+
+  test("UI3W1 A2/A3/A21: focus survives background and in-view rebuilds, and the run log scrolls by keyboard", async () => {
+    resetFixtures();
+    const rebuild = () => page.evaluate(() => { STATE.jobs[0].costUsd = Math.random(); render(); });
+    const marked = () => page.evaluate(() => {
+      const a = document.activeElement;
+      return a && a !== document.body ? [a.tagName, a.getAttribute("href"), a.getAttribute("aria-label"), a.dataset.open || "", a.closest("tr")?.querySelector("a[href]")?.getAttribute("href") || ""].join("|") : "BODY";
+    });
+    for (const [view, sel] of [
+      ["ops", "#opsPending tbody tr:nth-child(3) details.row-more > summary"],
+      ["ops", "#opsPending tbody tr:nth-child(3) a"],
+      ["overview", ".meter > div"],
+      ["overview", ".hbar >> nth=2"],
+      ["activity", ".run-item[data-open] >> nth=1"],
+    ]) {
+      await freshPage(view);
+      await page.locator(sel).first().focus();
+      const before = await marked();
+      await rebuild();
+      expect([sel, await marked()]).toEqual([sel, before]);
+    }
+    // Drawer return focus after the opener was replaced, then keyboard scrolling of the log.
+    await freshPage("activity");
+    await page.locator(".run-item[data-open] >> nth=1").focus();
+    const opener = await marked();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => $("#feed").textContent.trim() && !$("#feed").textContent.includes("Loading run log"));
+    await rebuild();
+    await page.evaluate(() => { $("#feed").innerHTML = Array.from({ length: 200 }, (_, i) => `<div class="msg out">line ${i}</div>`).join(""); $("#feed").scrollTop = 0; });
+    await page.keyboard.press("Tab");
+    expect(await page.evaluate(() => document.activeElement.id)).toBe("feed");
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(() => $("#feed").scrollTop > 0);
+    await page.keyboard.press("Escape");
+    expect(await marked()).toBe(opener);
+
+    await freshPage("sheet");
+    const act = () => page.evaluate(() => ({ ...document.activeElement.dataset }));
+    await page.locator('[data-shedit="2"]').focus();
+    await page.keyboard.press("Enter");
+    expect((await act()).shd).toBe("company");
+    await page.locator('[data-shcancel="2"]').focus();
+    await page.keyboard.press("Enter");
+    expect((await act()).shedit).toBe("2");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-shd="notes"]').fill("changed");
+    await page.locator('[data-shsave="2"]').focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.dataset?.shedit === "2");
+
+    await freshPage("ops");
+    await page.locator('[data-opsmore]').focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement === document.querySelector("#opsPending tbody tr:nth-child(61) a"));
+
+    await freshPage("overview");
+    await page.locator('#main [data-nav="ops"]').first().focus().catch(async () => page.locator('#main [data-duefollow]').focus());
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => document.activeElement.id)).toBe("main");
+  }, 60_000);
+
+  test("UI3W1 A4/A5/A6/A8: toast is reachable and shown over dialogs; sticky bar and forced colors keep focus visible", async () => {
+    resetFixtures();
+    await freshPage("ops");
+    await page.locator("#opsPending tbody tr:nth-child(2) a").focus();
+    await page.evaluate(() => toast("Skipped Acme", { label: "Undo", run: () => { window.__undone = true; } }));
+    await page.keyboard.press("Alt+t");
+    expect(await page.evaluate(() => document.activeElement.textContent)).toBe("Undo");
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => [window.__undone, document.activeElement.getAttribute("href")])).toEqual([true, "https://jobs.example.com/role-2"]);
+
+    await page.locator("#opsPending details.row-more > summary").first().click();
+    await page.locator("#opsPending [data-quick='ops-fill-form']").first().click();
+    await page.evaluate(() => toastError("Error over a dialog"));
+    const over = await page.evaluate(() => {
+      const t = $("#toast"), r = t.getBoundingClientRect();
+      return { inDlg: t.parentElement.id, hit: t.contains(document.elementFromPoint(r.left + 8, r.top + r.height / 2)) };
+    });
+    expect(over).toEqual({ inDlg: "dlg", hit: true });
+    await page.keyboard.press("Alt+t");
+    await page.keyboard.press("Enter"); // Dismiss
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => $("#toast").parentElement === document.body);
+
+    await freshPage("ops", 390, 844);
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).scrollPaddingTop)).toBe("69px");
+    await page.emulateMedia({ forcedColors: "active" });
+    for (const sel of ["#opsQ", "#opsAddUrl"]) {
+      await page.locator(sel).focus();
+      expect(await page.evaluate((q) => getComputedStyle(q === "#opsQ" ? $(q).closest(".search") : $(q)).outlineStyle, sel)).toBe("solid");
+    }
+    await page.emulateMedia({ forcedColors: "none" });
+  }, 60_000);
+
+  test("UI3W1 ux A1: the clicked job is named and selected, with the picker behind Change job", async () => {
+    resetFixtures();
+    const dup = { fit: 70, company: "Company 1", role: pendingAll[0].role, reason: "dup", location: "Bengaluru, India", region: "india", url: "https://other.example.com/same-role" };
+    stateObj.opsShortlist.items.push(dup);
+    await freshPage("ops");
+    for (const url of ["https://jobs.example.com/shortlist-1", dup.url]) {
+      await page.locator(`[data-quick="ops-fill-form"][data-url="${url}"]`).click();
+      const got = await page.evaluate(() => ({ summary: $("#dlgJobSummary").textContent, on: $("#dlgList .pick.on")?.dataset.pick, open: $(".dlg-change").open, start: $("#dlgGo").disabled }));
+      expect(got.summary).toContain(url === dup.url ? "Company 1" : "ShortlistLabs");
+      expect([got.on, got.open, got.start]).toEqual([url, false, false]);
+      await page.keyboard.press("Escape");
+    }
+  });
+
+  test("UI3W1 ux T1: due follow-ups surface on Overview, the tile filters, and due rows sort first", async () => {
+    resetFixtures();
+    sheetRows.reverse(); // the due row is now second
+    await freshPage("overview");
+    expect(await page.locator(".next-card .headline").textContent()).toBe("1 follow-up due");
+    await page.locator(".next-card [data-duefollow]").click();
+    expect(await page.evaluate(() => [page, ui.sheet.status, document.querySelectorAll("table.sheet-table tbody tr").length])).toEqual(["sheet", "due", 1]);
+    await page.locator('[data-shfilter="all"]').click();
+    expect(await page.locator("table.sheet-table tbody tr").first().getAttribute("data-rowid")).toBe("1");
+    await page.locator("button.stat-btn").click();
+    expect(await page.evaluate(() => ui.sheet.status)).toBe("due");
+  });
+
+  test("UI3W1 V1/V4/PM1/PM2: compact paged sheet on phones; pinned Company, kept scroll and one search rebuild on wider screens", async () => {
+    resetFixtures();
+    sheetRows = Array.from({ length: 50 }, (_, i) => ({ ...sheetRows[1], id: i + 1, company: `Co ${i + 1}`, referrer: "" }));
+    await freshPage("sheet", 390, 844);
+    const rows = () => page.locator("table.sheet-table tbody tr").count();
+    expect(await rows()).toBe(20);
+    const visible = () => page.evaluate(() => [...document.querySelector("table.sheet-table tbody tr").querySelectorAll("td")].filter((td) => td.offsetParent).map((td) => td.dataset.label));
+    expect(await visible()).toEqual(["Company", "Role", "Applied", "Status", "Alert", "Actions"]);
+    await page.locator('[data-shopen="1"]').click();
+    const open = await visible();
+    expect(open).toContain("Notes");
+    expect(open).not.toContain("Referrer"); // empty fields stay hidden
+    await page.locator('[data-shmore]').click();
+    expect(await rows()).toBe(40);
+    expect(await page.evaluate(() => document.activeElement.dataset.shopen)).toBe("21");
+
+    await freshPage("sheet", 1024, 768);
+    expect(await rows()).toBe(50);
+    await page.evaluate(() => { const w = $(".sheet-wrap"); w.scrollLeft = 600; w.scrollTop = 200; render(true); });
+    expect(await page.evaluate(() => [$(".sheet-wrap").scrollLeft, $(".sheet-wrap").scrollTop])).toEqual([600, 200]);
+    expect(await page.evaluate(() => Math.round(document.querySelector("table.sheet-table tbody td").getBoundingClientRect().left - $(".sheet-wrap").getBoundingClientRect().left))).toBeLessThanOrEqual(1);
+    await page.evaluate(() => { window.__builds = 0; new MutationObserver(() => window.__builds++).observe($("#main"), { childList: true }); });
+    await page.locator("#shQ").pressSequentially("Co 1", { delay: 20 });
+    await page.waitForTimeout(400);
+    expect(await page.evaluate(() => [window.__builds, document.activeElement.id, document.activeElement.value])).toEqual([1, "shQ", "Co 1"]);
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W1 A2/A3/A5/A8 edges: no jump to another row, menu and dialog focus return, profile, usage, chart, cover dialog, forced colors", async () => {
+    resetFixtures();
+    const active = () => page.evaluate(() => { const a = document.activeElement; return [a.tagName, a.id, a.className].join("|"); });
+    // The focused row vanishes: focus must not move to another job's button.
+    await freshPage("ops");
+    await page.locator("#opsPending tbody tr:nth-child(3) [data-quick='ops-eval-url-ai']").focus();
+    await page.evaluate(() => { PIPE.items.splice(2, 1); STATE.jobs[0].costUsd = 1; render(); });
+    expect(await active()).toStartWith("MAIN|main|");
+    // More menu, Auto-apply: held Space never ticks the confirm box, and Escape returns to the row's More button.
+    await freshPage("ops");
+    const more = page.locator("#opsPending tbody tr:nth-child(3) details.row-more > summary");
+    await more.click();
+    await page.locator("#opsPending tbody tr:nth-child(3) [data-quick='ops-auto-apply']").focus();
+    await page.keyboard.down(" ");
+    for (let i = 0; i < 3; i++) await page.keyboard.down(" ");
+    await page.keyboard.up(" ");
+    await page.waitForFunction(() => $("#dlg").open);
+    expect(await page.locator("#dlgConfirm").isChecked()).toBe(false);
+    expect(runPosts()).toBe(0);
+    // A failed start reports inside the still-open dialog.
+    autoApplyResponse = { status: 409, body: { error: "Already applied to this job" } };
+    await page.locator("#dlgConfirm").check();
+    await page.locator("#dlgGo").click();
+    await page.waitForFunction(() => $("#toast").textContent.includes("Already applied"));
+    expect(await page.evaluate(() => $("#toast").parentElement.id)).toBe("dlg");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(100);
+    expect(await more.evaluate((el) => el === document.activeElement)).toBe(true);
+
+    // Cover letter dialog: toast is inside it; forced colors outline on its select and textarea.
+    await freshPage("apps");
+    await page.locator("[data-coverletter]").first().click();
+    await page.evaluate(() => toast("Saved"));
+    expect(await page.evaluate(() => $("#toast").parentElement.id)).toBe("clDlg");
+    await page.emulateMedia({ forcedColors: "active" });
+    for (const sel of ["#clTone", "#clJd"]) {
+      await page.locator(sel).focus();
+      expect(await page.locator(sel).evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
+    }
+    await page.emulateMedia({ forcedColors: "none" });
+    await page.keyboard.press("Escape");
+
+    for (const [view, sel] of [["overview", ".col >> nth=1"], ["aio", "details.sl-why > summary >> nth=0"]]) {
+      await freshPage(view);
+      await page.locator(sel).focus();
+      const before = await page.evaluate(() => document.activeElement.outerHTML.slice(0, 80));
+      await page.evaluate(() => { STATE.jobs[0].costUsd = 2; render(); });
+      expect(await page.evaluate(() => document.activeElement.outerHTML.slice(0, 80))).toBe(before);
+    }
+
+    await freshPage("profile");
+    await page.evaluate(() => { PROFILE.facts = [{ id: "f1", type: "skill", title: "Go" }]; ui.pf.view = "all"; ui.pf.profileTab = "facts"; render(true); });
+    const edit = page.locator('[data-pfedit="f1"]').first();
+    expect(await edit.isVisible()).toBe(true);
+    await edit.focus();
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => document.activeElement.dataset.pf)).toBeTruthy();
+
+    await freshPage("usage");
+    await page.waitForFunction(() => Boolean(document.querySelector("[data-usagerefresh]")));
+    await page.locator("[data-usagerefresh]").first().focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => Boolean(USAGE) && "usagerefresh" in document.activeElement.dataset);
+    expect(pageErrors).toEqual([]);
+  }, 60_000);
+
+  // ---------- UI round 3, wave 2 ----------
+  const posts = (p) => requests.filter((r) => r.path === p);
+
+  test("UI3W2 rows, ops order, anchors, filters and Back", async () => {
+    resetFixtures();
+    stateObj.repos.ops.scan.lastAt = new Date(Date.now() - 3 * 86400_000).toISOString();
+    sheetRows = [];
+    await freshPage("overview");
+    expect(await page.locator('.next-card [data-run="ops-scan"]').count()).toBe(1);
+    await page.locator('.next-card [data-nav="ops"]').click();
+    await page.waitForFunction(() => Boolean(PIPE) && !pipeLoading);
+    expect(await page.evaluate(() => Math.round($("#opsShortlistH").getBoundingClientRect().top))).toBeLessThan(120);
+    const got = await page.evaluate(() => {
+      const row = document.querySelector("#opsPending tbody tr");
+      return {
+        visible: [...row.querySelectorAll(".acts-group > button, .acts-group > details > summary")].map((b) => b.textContent.trim()),
+        menu: row.querySelector(".row-more-menu button").dataset.quick,
+        filled: document.querySelectorAll("#main .acts-group > .btn.primary, #main .acts-group > .btn.ai").length,
+        order: !!($("#opsShortlistH").compareDocumentPosition($(".ops-stats")) & Node.DOCUMENT_POSITION_FOLLOWING),
+      };
+    });
+    expect(got).toEqual({ visible: ["Review", "Skip", "More"], menu: "ops-fill-form", filled: 0, order: true });
+    await page.locator('[data-jump="opsPendingH"]').click();
+    expect(await page.evaluate(() => document.activeElement.id)).toBe("opsPendingH");
+
+    await page.locator('[data-where="remote"]').click();
+    await page.waitForFunction(() => $("#resultStatus").textContent === "80 pending jobs match");
+    await page.reload();
+    await page.waitForFunction(() => Boolean(PIPE) && !pipeLoading);
+    expect(await page.evaluate(() => ui.opsWhere)).toBe("remote");
+
+    await page.evaluate(() => { go("apps"); go("usage"); });
+    await page.goBack();
+    await page.waitForFunction(() => page === "apps" && document.title.startsWith("Applications"));
+    await page.goBack();
+    await page.waitForFunction(() => page === "ops");
+    await page.goForward();
+    await page.waitForFunction(() => page === "apps");
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W2 add forms: Enter submits once, both fields required, errors tied to the field", async () => {
+    resetFixtures();
+    await freshPage("sheet");
+    await page.locator("#shToggleAdd").click();
+    await page.locator("#shAddCompany").fill("Acme");
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => [document.activeElement.id, document.activeElement.getAttribute("aria-invalid"), document.activeElement.getAttribute("aria-describedby"), $("#shAddErr").textContent])).toEqual(["shAddRole", "true", "shAddErr", "Enter a Role before saving."]);
+    expect(posts("/api/sheet/update")).toHaveLength(0);
+    await page.keyboard.type("Engineer");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => !document.querySelector("#shAddForm"));
+    expect(posts("/api/sheet/update")).toHaveLength(1);
+
+    await freshPage("apps");
+    await page.locator("#trackToggleAdd").click();
+    await page.locator("#trackRole").fill("Engineer");
+    await page.keyboard.press("Enter");
+    expect(await page.evaluate(() => [document.activeElement.id, $("#trackAddErr").textContent])).toEqual(["trackCompany", "Enter a company before saving."]);
+    await page.locator("#trackCancelAdd").click();
+    expect(posts("/api/tracking/app")).toHaveLength(0);
+  }, 30_000);
+
+  test("UI3W2 sheet editing: Enter saves, Escape cancels, a status change can be undone", async () => {
+    resetFixtures();
+    await freshPage("sheet");
+    await page.locator('[data-shedit="2"]').focus();
+    await page.keyboard.down("Enter");
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+    expect(await page.evaluate(() => [ui.sheet.editId, document.querySelector('[data-shd="nextStepDate"]').type])).toEqual([2, "date"]);
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => ui.sheet.editId)).toBe(null);
+    await page.locator('[data-shedit="1"]').click();
+    // A saved free-text reminder stays visible in a text field.
+    expect(await page.locator('[data-shd="nextStepDate"]').inputValue()).toBe("2026-12-28 recruiter screen follow-up");
+    await page.locator('[data-shd="notes"]').fill("by keyboard");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.dataset?.shedit === "1");
+    expect(posts("/api/sheet/update").map((r) => r.body.notes)).toEqual(["by keyboard"]);
+
+    sheetRows[0].dateApplied = "";
+    await page.evaluate(() => loadSheet());
+    await page.locator('[data-shstatus="1"]').selectOption("rejected");
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await page.waitForFunction(() => $("#toast").textContent.startsWith("Status back to"));
+    expect(posts("/api/sheet/update").at(-1).body).toEqual({ id: 1, status: "applied", clearDateApplied: true });
+  }, 30_000);
+
+  test("UI3W2 dialog preselects nothing; drawer, meter and tooltip are announced and dismissable", async () => {
+    resetFixtures();
+    stateObj.jobs = [];
+    await freshPage("ops");
+    await page.locator('.action[data-run="ops-fill-form"]').click();
+    expect(await page.evaluate(() => [$("#dlgUrl").value, $("#dlgGo").disabled, document.activeElement.id, document.querySelectorAll("#dlgList .pick.on").length])).toEqual(["", true, "dlgFind", 0]);
+    await page.keyboard.press("Enter"); // picks the first match, starts nothing
+    expect(await page.evaluate(() => [$("#dlg").open, $("#dlgGo").disabled])).toEqual([true, false]);
+    expect(runPosts()).toBe(0);
+    await page.keyboard.press("Escape");
+
+    await freshPage("overview");
+    const seg = page.locator(".meter > div").first();
+    expect(await seg.getAttribute("aria-label")).toContain("Still open");
+    await seg.focus();
+    await page.keyboard.press("Escape");
+    expect(await page.evaluate(() => $("#tip").style.opacity)).toBe("0");
+    await page.evaluate(() => { STATE.repos.ops.liveness.byResult.active = 30; render(); });
+    expect(await page.evaluate(() => document.activeElement.getAttribute("role"))).toBe("img");
+
+    await page.evaluate(() => { STATE.jobs.push({ id: "w", repo: "ops", status: "waiting", kind: "claude", label: "Fill", startedAt: Date.now() }); openDrawer("w"); });
+    expect(await page.locator("#dSay").textContent()).toBe("Waiting for your reply");
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).toBe("hidden");
+    await page.keyboard.press("Escape");
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W2 layout: no sideways scroll at 320, labelled stacked cells, sheet focus clears the header, Active filter", async () => {
+    resetFixtures();
+    stateObj.repos.ops.scan.runs = Array.from({ length: 8 }, (_, i) => ({ at: new Date(Date.now() - i * 86400_000).toISOString(), added: i, found: 100 }));
+    await freshPage("overview", 320, 640);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await freshPage("ops", 390, 844);
+    expect(await page.evaluate(() => getComputedStyle(document.querySelector("#opsPending td[data-label=Posted]"), "::before").content)).toContain("Posted");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    for (const w of [1440, 1024, 768]) {
+      await freshPage("ops", w, 900);
+      expect([w, await page.evaluate(() => [...document.querySelectorAll(".table-wrap")].filter((t) => t.querySelector(".acts-group") && t.scrollWidth > t.clientWidth + 1).length)]).toEqual([w, 0]);
+    }
+    await freshPage("apps");
+    expect(await page.evaluate(() => [ui.track.status, document.querySelector('[data-trackfilter="active"]').getAttribute("aria-pressed"), document.querySelectorAll(".mono-path").length])).toEqual(["active", "true", 0]);
+  }, 30_000);
+
+  test("UI3W2 mark applied offers Undo and a follow-up date; application status changes can be undone", async () => {
+    resetFixtures();
+    await freshPage("ops");
+    await page.evaluate(() => markApplied({ url: "https://jobs.example.com/apply/2", company: "Beta Systems", role: "Backend Engineer" }));
+    expect(await page.locator("#toast button").allTextContents()).toEqual(["Undo", "Set follow-up date"]);
+    await page.locator("#toast button", { hasText: "Set follow-up date" }).click();
+    await page.waitForFunction(() => document.activeElement?.dataset?.shd === "nextStepDate");
+    const want = await page.evaluate(() => { const d = new Date(); d.setDate(d.getDate() + 7); return d.toLocaleDateString("en-CA"); });
+    expect(await page.evaluate(() => [ui.sheet.editId, document.activeElement.value, ui.sheet.dirty])).toEqual([2, want, { nextStepDate: want }]);
+    expect(posts("/api/sheet/update")).toHaveLength(0); // nothing is written until Save
+
+    await freshPage("apps");
+    await page.locator("[data-trackstatus]").first().selectOption("rejected");
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await page.waitForFunction(() => $("#toast").textContent.startsWith("Status back to"));
+    expect(posts("/api/sheet/update").at(-1).body.status).toBe("applied");
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W2 follow-up from the run drawer, search announcements, and Sheet Undo keeps the date", async () => {
+    resetFixtures();
+    await freshPage("ops");
+    await page.locator("#opsQ").fill("Company 1");
+    await page.waitForFunction(() => / pending jobs match$/.test($("#resultStatus").textContent));
+
+    await freshPage("apps");
+    await page.evaluate(() => { ui.appsTab = "all"; render(true); });
+    await page.locator('[data-appsshow="all"]').click();
+    await page.waitForFunction(() => $("#resultStatus").textContent.endsWith("tool tracker rows shown"));
+
+    stateObj.jobs = [{ id: "d1", repo: "ops", actionId: "ops-fill-form", status: "ok", kind: "claude", label: "Fill", input: "https://jobs.example.com/new-one", startedAt: Date.now() }];
+    await freshPage("overview");
+    await page.evaluate(() => openDrawer("d1"));
+    await page.locator("#dMarkApplied").click();
+    await page.locator("#toast button", { hasText: "Set follow-up date" }).waitFor();
+    sheetRows.push({ ...sheetRows[1], id: 9, url: "https://jobs.example.com/new-one", nextStepDate: "" }); // appears only on a later load
+    await page.locator("#toast button", { hasText: "Set follow-up date" }).click();
+    await page.waitForFunction(() => document.activeElement?.dataset?.shd === "nextStepDate");
+    expect(await page.evaluate(() => [ui.sheet.editId, $("#drawer").classList.contains("open")])).toEqual([9, false]);
+
+    await freshPage("sheet");
+    await page.locator('[data-shstatus="1"]').selectOption("rejected");
+    await page.locator("#toast button", { hasText: "Undo" }).click();
+    await page.waitForFunction(() => $("#toast").textContent.startsWith("Status back to"));
+    expect(posts("/api/sheet/update").at(-1).body).toEqual({ id: 1, status: "applied", dateApplied: "2026-12-10" });
+    expect(pageErrors).toEqual([]);
+  }, 40_000);
+
+  test("UI3W3 triage keys work inside a pending row only, ignore auto-repeat, and Tab closes a More menu", async () => {
+    resetFixtures();
+    stateObj.jobs = [];
+    await freshPage("ops");
+    const where = () => page.evaluate(() => document.activeElement.closest("tr")?.sectionRowIndex ?? null);
+    await page.locator("#opsPending tbody tr a").first().focus();
+    await page.keyboard.press("j");
+    await page.keyboard.press("j");
+    await page.keyboard.press("k");
+    expect(await where()).toBe(1);
+    await page.keyboard.down("s");
+    await page.keyboard.down("s");
+    await page.keyboard.down("s");
+    await page.keyboard.up("s");
+    await page.waitForFunction(() => $("#toast").textContent.startsWith("Skipped"));
+    expect(posts("/api/skip")).toHaveLength(1);
+    // The row is gone and the next one has focus, even though the list answers after the state.
+    const focusedIs = (n) => page.waitForFunction((n) => { const rows = document.querySelectorAll("#opsPending tbody tr"); return !pipeLoading && PIPE && rows[n] && document.activeElement === rows[n].querySelector("a[href]"); }, n, { timeout: 4000 });
+    await focusedIs(1);
+    const slow = async (r) => { await new Promise((done) => setTimeout(done, 500)); await r.continue(); };
+    await page.route("**/api/pipeline*", slow);
+    await page.keyboard.press("s");
+    await page.waitForFunction(() => (STATE.skipped || []).length === 2);
+    await focusedIs(1);
+    await page.keyboard.press("j");
+    expect(await where()).toBe(2);
+    await page.unroute("**/api/pipeline*", slow);
+    await page.locator("#opsPending tbody tr a").first().focus();
+    await page.keyboard.press("r");
+    expect(await page.evaluate(() => [$("#dlg").open, $("#dlgFind")?.value || ""])).toEqual([true, ""]);
+    await page.keyboard.press("Escape");
+    // Outside a row the letters are just letters.
+    await page.locator("#opsQ").focus();
+    await page.keyboard.type("jksr");
+    await page.locator("[data-jump]").first().focus();
+    await page.keyboard.press("s");
+    expect(posts("/api/skip")).toHaveLength(2);
+    expect(runPosts()).toBe(0);
+
+    await freshPage("ops");
+    const menu = page.locator("#opsPending tbody tr:first-child details.row-more");
+    await menu.locator("summary").click();
+    await menu.locator(".row-more-menu button").last().focus();
+    await page.keyboard.press("Tab");
+    expect(await menu.getAttribute("open")).toBe(null);
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W3 bars open the matching list; labels, chips and tracked marks", async () => {
+    resetFixtures();
+    await freshPage("overview");
+    await page.locator('[data-barwhere="remote"]').focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => page === "ops" && $("#resultStatus") && PIPE && !pipeLoading && ui.opsWhere === "remote");
+    expect(await page.evaluate(() => [PIPE.items.every((i) => i.region === "remote"), document.activeElement.id])).toEqual([true, "opsPendingH"]);
+    const names = await page.evaluate(() => [...document.querySelectorAll("#opsPending tbody tr:first-child .acts-group > button")].map((b) => [b.textContent.trim(), b.getAttribute("aria-label")]));
+    for (const [text, name] of names) expect(name.startsWith(`${text} `)).toBe(true);
+    expect(await page.evaluate(() => [quickReplies({ lastAi: "What is your notice period?" }).length, quickReplies({ lastAi: "Do you need a visa?" }).slice(0, 2), quickReplies({ lastAi: "Should I draft the answer?" })[0]]))
+      .toEqual([1, ["Yes", "No"], "Yes, go ahead"]);
+    expect(await page.evaluate(() => [sourceLabel("career-ops-manual"), sourceLabel("manual"), sourceLabel("greenhouse")])).toEqual(["career-ops", "Added by you", "greenhouse"]);
+    await page.evaluate(() => { TRACKING.applications.push({ url: STATE.opsShortlist.items[0].url, status: "pending" }); render(true); });
+    expect(await page.locator("#opsShortlistH + span + .card tbody tr:first-child .tag.stopped, #main tbody tr:first-child td .tag.stopped").first().textContent()).toBeTruthy();
+    expect(pageErrors).toEqual([]);
+  }, 30_000);
+
+  test("UI3W3 phones keep filter rows on one scrolling line; touch fields are 16px and targets 24px", async () => {
+    resetFixtures();
+    await freshPage("apps", 390, 844);
+    const row = await page.evaluate(() => { const r = $(".toolbar .pill-row"); r.scrollLeft = 120; render(true); const n = $(".toolbar .pill-row"); return [n.scrollLeft, new Set([...n.children].map((c) => c.offsetTop)).size]; });
+    expect(row).toEqual([120, 1]);
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const touch = await ctx.newPage();
+    await touch.route("**/*", (r) => r.request().method() === "GET" ? r.continue() : r.abort());
+    for (const view of ["sheet", "apps", "profile", "providers"]) {
+      await touch.goto(`${baseUrl}/#${view}`);
+      await touch.reload();
+      await touch.waitForFunction(() => Boolean(STATE && SHEET && TRACKING));
+      await touch.waitForTimeout(200);
+      expect([view, await touch.evaluate(() => [...document.querySelectorAll("#main input:not([type=checkbox], [type=radio]), #main select, #main textarea")].filter((e) => parseFloat(getComputedStyle(e).fontSize) < 16).length)]).toEqual([view, 0]);
+      expect([view, await touch.evaluate(() => document.documentElement.scrollWidth)]).toEqual([view, 390]);
+    }
+    await ctx.close();
+    const small = () => [...document.querySelectorAll("#main .btn:not(.icon-btn), #main button.hbar, #main label:has(> input[type=checkbox]), dialog[open] .dlg-foot .btn")].filter((e) => e.offsetParent && e.getBoundingClientRect().height < 43.5).map((e) => e.outerHTML.slice(0, 80));
+    stateObj.jobs = [];
+    for (const [w, opts] of [[390, {}], [768, { hasTouch: true, isMobile: true }]]) {
+      const sized = await browser.newContext({ viewport: { width: w, height: 900 }, ...opts });
+      const p = await sized.newPage();
+      await p.route("**/*", (r) => r.request().method() === "GET" ? r.continue() : r.abort());
+      for (const view of ["overview", "providers", "profile", "settings", "ops"]) {
+        await p.goto(`${baseUrl}/#${view}`);
+        await p.reload();
+        await p.waitForFunction(() => Boolean(STATE && SHEET && TRACKING));
+        await p.waitForTimeout(200);
+        if (view === "ops") await p.locator('.action[data-run="ops-fill-form"]').click();
+        expect([w, view, await p.evaluate(small)]).toEqual([w, view, []]);
+      }
+      await sized.close();
+    }
+    for (const view of ["ops", "sheet", "settings", "providers", "overview"]) {
+      await freshPage(view);
+      expect([view, await page.evaluate(() => [...document.querySelectorAll("#main :is(button, summary, label:has(> input[type=checkbox]))")].filter((e) => e.offsetParent && e.getBoundingClientRect().height < 24).map((e) => e.outerHTML.slice(0, 80)))]).toEqual([view, []]);
+    }
+  }, 60_000);
 });
